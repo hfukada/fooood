@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <title>Meal Log</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <button id="prevDay" class="icon" aria-label="Previous day">‹</button>
+    <button id="dayLabel" class="day" title="Jump to today">Today</button>
+    <button id="nextDay" class="icon" aria-label="Next day">›</button>
+    <button id="openGoals" class="icon gear" aria-label="Daily goals">⚙</button>
+  </header>
+
+  <main>
+    <section id="summary" class="card summary" aria-live="polite"></section>
+
+    <section class="card log">
+      <form id="logForm">
+        <label class="photo-pick" id="photoPick">
+          <input id="photoInput" type="file" accept="image/*" capture="environment" hidden />
+          <img id="photoPreview" alt="" hidden />
+          <span id="photoHint">📷 Take or choose a photo</span>
+        </label>
+        <textarea id="noteInput" rows="2" placeholder="Optional note: &quot;half portion&quot;, &quot;oat milk latte&quot;, &quot;no dressing&quot;…"></textarea>
+        <details class="when">
+          <summary>Eaten at a different time?</summary>
+          <input id="eatenAt" type="datetime-local" />
+        </details>
+        <button id="logBtn" class="primary" type="submit">Log meal</button>
+        <p id="logStatus" class="status" role="status"></p>
+      </form>
+    </section>
+
+    <section id="meals" class="meals"></section>
+  </main>
+
+  <dialog id="goalsDialog">
+    <form method="dialog" id="goalsForm">
+      <h2>Daily goals</h2>
+      <label>Calories <input name="calorie_goal" type="number" inputmode="numeric" min="0" /></label>
+      <label>Protein (g) <input name="protein_goal_g" type="number" inputmode="numeric" min="0" /></label>
+      <label>Carbs (g) <input name="carbs_goal_g" type="number" inputmode="numeric" min="0" /></label>
+      <label>Fat (g) <input name="fat_goal_g" type="number" inputmode="numeric" min="0" /></label>
+      <p class="muted" id="whoami"></p>
+      <div class="row">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="mealTpl">
+    <article class="card meal">
+      <button class="meal-head" type="button">
+        <img class="thumb" alt="" loading="lazy" />
+        <div class="meal-main">
+          <div class="meal-title"></div>
+          <div class="meal-sub"></div>
+        </div>
+        <div class="meal-kcal"></div>
+      </button>
+      <div class="meal-body" hidden>
+        <p class="meal-note muted"></p>
+        <table class="items"><thead><tr><th>Item</th><th>kcal</th><th>P</th><th>C</th><th>F</th></tr></thead><tbody></tbody></table>
+        <form class="revise">
+          <input name="correction" placeholder="Tell Claude what to fix, e.g. &quot;it was 2 eggs, not 3&quot;" />
+          <button class="primary small">Fix</button>
+        </form>
+        <details class="manual">
+          <summary>Edit numbers by hand</summary>
+          <form class="edit">
+            <label>Title <input name="title" /></label>
+            <div class="grid">
+              <label>kcal <input name="calories" type="number" step="1" /></label>
+              <label>Protein <input name="protein_g" type="number" step="0.1" /></label>
+              <label>Carbs <input name="carbs_g" type="number" step="0.1" /></label>
+              <label>Fat <input name="fat_g" type="number" step="0.1" /></label>
+              <label>Fiber <input name="fiber_g" type="number" step="0.1" /></label>
+            </div>
+            <button class="small">Save</button>
+          </form>
+        </details>
+        <div class="row end"><button class="danger small delete" type="button">Delete</button></div>
+        <p class="status meal-status" role="status"></p>
+      </div>
+    </article>
+  </template>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

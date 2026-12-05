@@ -1,0 +1,3 @@
+ANTHROPIC_API_KEY=sk-ant-...
+# Local only: skip Cloudflare Access and act as this user.
+DEV_USER_EMAIL=you@gmail.com

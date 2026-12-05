@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "meal-logger",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "d1_databases": [
+    // Create with: npx wrangler d1 create meal-logger   (then paste the id here)
+    { "binding": "DB", "database_name": "meal-logger", "database_id": "REPLACE_WITH_D1_ID", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [
+    // Create with: npx wrangler r2 bucket create meal-logger-photos
+    { "binding": "PHOTOS", "bucket_name": "meal-logger-photos" }
+  ],
+  "vars": {
+    // Cloudflare Access (Google login). Team domain looks like "yourteam.cloudflareaccess.com".
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": "",
+    // Comma-separated Google emails allowed in (second safety net behind Access).
+    "ALLOWED_EMAILS": "",
+    "CLAUDE_MODEL": "claude-opus-5-5"
+  }
+  // Secret (not in this file): npx wrangler secret put ANTHROPIC_API_KEY
+}
