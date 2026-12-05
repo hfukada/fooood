@@ -1,0 +1,101 @@
+// Runs the handler against local D1/R2 (wrangler's platform proxy). No Discord or Claude calls.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { getPlatformProxy } from "wrangler";
+import { handleDiscord } from "../src/discord/handler";
+import { runTool } from "../src/llm/chat";
+import * as db from "../src/db";
+import type { Env } from "../src/env";
+import { keypair, sign } from "./helpers";
+
+let proxy: Awaited<ReturnType<typeof getPlatformProxy<Env>>>;
+let env: Env;
+let priv: CryptoKey;
+const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
+
+beforeAll(async () => {
+  proxy = await getPlatformProxy<Env>({ configPath: "wrangler.toml" });
+  const kp = await keypair();
+  priv = kp.priv;
+  env = { ...proxy.env, DISCORD_PUBLIC_KEY: kp.pubHex, DISCORD_APPLICATION_ID: "app", ANTHROPIC_API_KEY: "unused",
+    DISCORD_USER_MAP: "111:me@example.com,222:wife@example.com", TIMEZONE: "America/Los_Angeles" };
+  await env.DB.exec("DELETE FROM meals; DELETE FROM meal_edits; DELETE FROM discord_chat; DELETE FROM users;");
+});
+afterAll(async () => proxy?.dispose());
+
+async function call(payload: unknown, opts: { badSig?: boolean } = {}) {
+  const body = JSON.stringify(payload), ts = String(Math.floor(Date.now() / 1000));
+  const sig = await sign(priv, ts + body + (opts.badSig ? "x" : ""));
+  const res = await handleDiscord(new Request("https://x/discord/interactions", {
+    method: "POST", body, headers: { "x-signature-ed25519": sig, "x-signature-timestamp": ts },
+  }), env, ctx);
+  return { status: res.status, body: res.status === 200 ? await res.json<any>() : await res.text() };
+}
+const cmd = (userId: string, name: string, options: unknown[] = [], extra = {}) =>
+  ({ id: "1", type: 2, token: "t", application_id: "app", member: { user: { id: userId, username: "u" } }, data: { name, type: 1, options, ...extra } });
+
+describe("interactions", () => {
+  it("rejects bad signatures and answers pings", async () => {
+    expect((await call({ type: 1 }, { badSig: true })).status).toBe(401);
+    expect((await call({ type: 1 })).body).toEqual({ type: 1 });
+  });
+
+  it("refuses unlinked users and shows their id", async () => {
+    const r = await call(cmd("999", "today"));
+    expect(r.body.data.content).toContain("`999`");
+    expect(r.body.data.flags).toBe(64);
+  });
+
+  it("creates the user row on first use and shows an empty day", async () => {
+    const r = await call(cmd("111", "today"));
+    expect(r.body.data.content).toContain("Nothing logged for today");
+    expect(await env.DB.prepare("SELECT email FROM users").all()).toMatchObject({ results: [{ email: "me@example.com" }] });
+  });
+
+  it("validates /log input before deferring", async () => {
+    expect((await call(cmd("111", "log"))).body.data.content).toContain("Add a photo");
+    const notPhoto = cmd("111", "log", [{ name: "photo", type: 11, value: "a1" }], {
+      resolved: { attachments: { a1: { id: "a1", filename: "doc.pdf", content_type: "application/pdf", size: 1, url: "u", proxy_url: "p" } } },
+    });
+    expect((await call(notPhoto)).body.data.content).toContain("doesn't look like a photo");
+    expect((await call(cmd("111", "log", [{ name: "note", type: 3, value: "2 eggs" }]))).body).toEqual({ type: 5 });
+  });
+
+  it("clears chat with /forget", async () => {
+    const u = (await db.resolveUser(env, "111"))!;
+    await db.appendChat(env, u.id, "hi", "hello");
+    expect((await db.loadChat(env, u.id)).length).toBe(2);
+    await call(cmd("111", "forget"));
+    expect((await db.loadChat(env, u.id)).length).toBe(0);
+  });
+});
+
+describe("chat tools", () => {
+  it("lists, edits and deletes only the caller's meals", async () => {
+    const me = (await db.resolveUser(env, "111"))!;
+    const wife = (await db.resolveUser(env, "222"))!;
+    const base = { photo_key: null, note: null, fiber_g: 5, items_json: "[]", confidence: "medium", source: "discord", model: "test" };
+    await db.insertMeal(env, { ...base, id: "m1", user_id: me.id, eaten_at: "2026-12-04T20:00:00.000Z", title: "Burrito", calories: 900, protein_g: 40, carbs_g: 100, fat_g: 35 }, "t");
+    await db.insertMeal(env, { ...base, id: "m2", user_id: wife.id, eaten_at: "2026-12-04T20:00:00.000Z", title: "Salad", calories: 400, protein_g: 20, carbs_g: 30, fat_g: 20 }, "t");
+
+    const list: any = await runTool(env, me.id, "list_meals", { from_date: "2026-12-04", to_date: "2026-12-04" });
+    expect(list.meals.map((m: any) => m.id)).toEqual(["m1"]);
+    expect(list.totals.calories).toBe(900);
+
+    await expect(runTool(env, me.id, "get_meal", { meal_id: "m2" })).rejects.toThrow("No meal");
+    await expect(runTool(env, me.id, "update_meal", { meal_id: "m2", reason: "x", calories: 1 })).rejects.toThrow("No meal");
+    await expect(runTool(env, me.id, "update_meal", { meal_id: "m1", reason: "x", calories: -5 })).rejects.toThrow("Bad value");
+
+    const upd: any = await runTool(env, me.id, "update_meal", { meal_id: "m1", reason: "small size", calories: 600, eaten_at_local: "2026-12-04T13:15" });
+    expect(upd.calories).toBe(600);
+    const row = (await db.getMeal(env, me.id, "m1"))!;
+    expect(row.eaten_at).toBe("2026-12-04T21:15:00.000Z");
+    expect(row.model).toBe("manual");
+    const edits = await env.DB.prepare("SELECT action, reason FROM meal_edits WHERE meal_id = 'm1' ORDER BY id").all();
+    expect(edits.results).toEqual([{ action: "create", reason: "t" }, { action: "update", reason: "small size" }]);
+
+    await expect(runTool(env, me.id, "delete_meal", { meal_id: "m2", reason: "x" })).rejects.toThrow("No meal");
+    await runTool(env, me.id, "delete_meal", { meal_id: "m1", reason: "asked" });
+    expect(await db.getMeal(env, me.id, "m1")).toBeNull();
+    expect(await db.getMeal(env, wife.id, "m2")).not.toBeNull();
+  });
+});
