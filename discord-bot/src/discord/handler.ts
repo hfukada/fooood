@@ -1,0 +1,130 @@
+import type { Env } from "../env";
+import { tz } from "../env";
+import * as db from "../db";
+import { chat, toBase64 } from "../llm/chat";
+import { estimateMeal } from "../llm/estimate";
+import { mealFromEstimate, photoKey } from "../meals";
+import { addDays, localDate, localDateTime, localDayRange, parseLocalDateTime } from "../time";
+import { downloadImage, editOriginal, isImage, truncate } from "./api";
+import { verifyDiscordRequest } from "./verify";
+import { type Attachment, type Interaction, InteractionType, invoker, MessageFlags, ResponseType } from "./types";
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const reply = (content: string, ephemeral = false) =>
+  json({ type: ResponseType.CHANNEL_MESSAGE, data: { content: truncate(content), flags: ephemeral ? MessageFlags.EPHEMERAL : 0, allowed_mentions: { parse: [] } } });
+const deferred = () => json({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE });
+
+/**
+ * Discord interactions endpoint. Mount at e.g. /discord/interactions and set
+ * that URL as the "Interactions Endpoint URL" in the Discord developer portal.
+ */
+export async function handleDiscord(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+  const body = await request.text();
+  const ok = await verifyDiscordRequest(env.DISCORD_PUBLIC_KEY, request.headers.get("x-signature-ed25519"), request.headers.get("x-signature-timestamp"), body);
+  if (!ok) return new Response("Bad signature", { status: 401 });
+
+  const i = JSON.parse(body) as Interaction;
+  if (i.type === InteractionType.PING) return json({ type: ResponseType.PONG });
+  if (i.type !== InteractionType.APPLICATION_COMMAND || !i.data) return reply("Unsupported interaction.", true);
+
+  const who = invoker(i);
+  if (!who) return reply("Could not tell who sent this.", true);
+  const user = await db.resolveUser(env, who.id);
+  if (!user) {
+    return reply(`This Discord account isn't linked to the meal tracker. Your Discord user id is \`${who.id}\`; add it to DISCORD_USER_MAP with your Google email.`, true);
+  }
+
+  // Slow work (downloads, Claude calls) runs after we acknowledge, then edits the reply.
+  const later = (work: () => Promise<string>) => {
+    ctx.waitUntil(work().catch((e) => `Something went wrong: ${(e as Error).message ?? e}`).then((text) => editOriginal(i.application_id, i.token, text)));
+    return deferred();
+  };
+
+  const opt = (name: string) => i.data!.options?.find((o) => o.name === name)?.value;
+
+  switch (i.data.name) {
+    case "log": {
+      const attId = opt("photo") as string | undefined;
+      const att = attId ? i.data.resolved?.attachments?.[attId] : undefined;
+      const note = (opt("note") as string | undefined)?.trim() || null;
+      if (att && !isImage(att)) return reply("That attachment doesn't look like a photo.", true);
+      if (!att && !note) return reply("Add a photo, a note, or both.", true);
+      return later(() => logMeal(env, user.id, att ?? null, note));
+    }
+    case "Log meal": {
+      const msg = i.data.target_id ? i.data.resolved?.messages?.[i.data.target_id] : undefined;
+      if (!msg) return reply("Could not read that message.", true);
+      const photos = msg.attachments.filter(isImage);
+      const note = msg.content.trim() || null;
+      if (!photos.length && !note) return reply("That message has no photo or text to log.", true);
+      return later(async () => {
+        const text = await logMeal(env, user.id, photos[0] ?? null, note);
+        return photos.length > 1 ? `${text}\n_Only the first photo was used._` : text;
+      });
+    }
+    case "ask": {
+      const text = String(opt("message") ?? "").trim();
+      if (!text) return reply("Ask me something.", true);
+      return later(async () => `> ${text.slice(0, 300)}\n${await chat(env, user.id, text)}`);
+    }
+    case "today":
+      return reply(await daySummary(env, user.id, String(opt("date") ?? "")));
+    case "forget":
+      await db.clearChat(env, user.id);
+      return reply("Cleared our conversation. Your meals are untouched.", true);
+    default:
+      return reply("Unknown command.", true);
+  }
+}
+
+export async function logMeal(env: Env, userId: string, att: Attachment | null, note: string | null): Promise<string> {
+  const zone = tz(env);
+  const mealId = crypto.randomUUID();
+  let image: { bytes: ArrayBuffer; mediaType: string } | null = null;
+  let key: string | null = null;
+  if (att) {
+    image = await downloadImage(att);
+    key = photoKey(userId, mealId);
+    await env.PHOTOS.put(key, image.bytes, { httpMetadata: { contentType: image.mediaType } });
+  }
+  try {
+    const now = new Date();
+    const est = await estimateMeal(env, {
+      imageBase64: image ? toBase64(image.bytes) : undefined, mediaType: image?.mediaType, note: note ?? undefined,
+      nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`,
+    });
+    const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
+    const meal = await db.insertMeal(env, mealFromEstimate(est, { id: mealId, userId, note, eatenAt, photoKey: key }), "logged from Discord");
+    const { start, end } = localDayRange(localDate(eatenAt, zone), localDate(eatenAt, zone), zone);
+    const day = db.totals(await db.listMeals(env, userId, start, end, 200));
+    const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${Math.round(it.calories)} kcal`).join("\n");
+    return [
+      `**${meal.title}**: ${macroLine(meal)}`,
+      items,
+      `_${est.confidence} confidence. ${est.notes}_`,
+      `${eatenAt.getTime() === now.getTime() ? "Today" : localDateTime(eatenAt, zone)} total: ${macroLine(day)}`,
+      "Wrong? Use `/ask` to fix it, e.g. `/ask that was a half portion`.",
+    ].filter(Boolean).join("\n");
+  } catch (e) {
+    if (key) await env.PHOTOS.delete(key); // don't leave an orphaned photo
+    throw e;
+  }
+}
+
+function macroLine(m: { calories: number; protein_g: number; carbs_g: number; fat_g: number }) {
+  return `${Math.round(m.calories)} kcal · P ${Math.round(m.protein_g)}g · C ${Math.round(m.carbs_g)}g · F ${Math.round(m.fat_g)}g`;
+}
+
+export async function daySummary(env: Env, userId: string, dateArg: string): Promise<string> {
+  const zone = tz(env);
+  const today = localDate(new Date(), zone);
+  const arg = dateArg.trim().toLowerCase();
+  const date = !arg || arg === "today" ? today : arg === "yesterday" ? addDays(today, -1) : arg;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "Use YYYY-MM-DD, 'today' or 'yesterday'.";
+  const { start, end } = localDayRange(date, date, zone);
+  const meals = await db.listMeals(env, userId, start, end, 100);
+  if (!meals.length) return `Nothing logged for ${date === today ? "today" : date}.`;
+  const lines = meals.map((m) => `• ${new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(new Date(m.eaten_at))} **${m.title}**: ${macroLine(m)}`);
+  return [`**${date === today ? "Today" : date}**`, ...lines, `**Total:** ${macroLine(db.totals(meals))}`].join("\n");
+}
