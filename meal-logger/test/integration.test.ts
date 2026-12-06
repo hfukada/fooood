@@ -1,7 +1,7 @@
 // Runs the handler against local D1 (wrangler's platform proxy). No Discord or Claude calls.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
-import { handleDiscord } from "../src/discord/handler";
+import { handleDiscord, logMeal } from "../src/discord/handler";
 import { runTool } from "../src/discord/chat";
 import { appendChat, loadChat } from "../src/discord/history";
 import { resolveUser } from "../src/discord/users";
@@ -69,6 +69,21 @@ describe("interactions", () => {
     expect((await loadChat(env, u.id)).length).toBe(2);
     await call(cmd("111", "forget"));
     expect((await loadChat(env, u.id)).length).toBe(0);
+  });
+});
+
+describe("/log", () => {
+  it("shows per-item macros and leaves the meal id in /ask history", async () => {
+    const u = (await resolveUser({ ...env, MOCK_ESTIMATE: "1" }, "111"))!;
+    await env.DB.prepare("DELETE FROM discord_chat WHERE user_id = ?").bind(u.id).run();
+    const text = await logMeal({ ...env, MOCK_ESTIMATE: "1" }, u.id, null, "chicken and rice");
+    expect(text).toMatch(/• Grilled chicken breast \(.+\): \d+ kcal · P \d+g · C \d+g · F \d+g/);
+    const hist = await loadChat(env, u.id);
+    expect(hist.map((h) => h.role)).toEqual(["user", "assistant"]);
+    expect(hist[0].content).toBe("/log chicken and rice");
+    const id = hist[1].content.match(/\[meal_id: (.+)\]/)?.[1];
+    expect(text).not.toContain("meal_id");
+    expect((await getMeal(env, u.id, id!))?.note).toBe("chicken and rice");
   });
 });
 

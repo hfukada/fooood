@@ -19,10 +19,12 @@ Users log meals by photo or text; estimates were made by an AI and are often off
 
 Rules:
 - Use the tools to look up meals before answering questions about them. Never invent meal ids.
-- When the user corrects a meal ("that was a half portion", "no rice", "it was 2 eggs not 3"), prefer re_estimate_meal with their correction. Use update_meal only when they give exact numbers or a simple field change (time, title).
+- Meals they just logged appear in the conversation with their [meal_id: ...]; "this", "that" or "lunch" usually means the most recent one.
+- When the user corrects a meal ("that was a half portion", "no rice", "it was 2 eggs not 3", "I also had ice cream"), prefer re_estimate_meal with their correction. Use update_meal only when they give exact numbers or a simple field change (time, title).
+- Additions and removals belong to the meal being discussed. Use add_meal only when the user says it is a separate meal.
 - If it is unclear which meal they mean, list candidates and ask; do not guess when several meals fit.
 - Only delete a meal when the user clearly asks to.
-- After a change, state the new totals for that meal in one line.
+- After a change, list the meal's items with portion and macros, then the meal totals.
 - Keep replies short: Discord messages are capped at 2000 characters. Use plain text and simple bullet lists. Round calories to whole numbers and grams to whole grams.`;
 
 const TOOLS: Anthropic.Beta.BetaTool[] = [
@@ -163,7 +165,7 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
       const est = await estimateMeal(env, { note: m.note ?? undefined, previous: rowToEstimate(m), correction }, BOT_LLM);
       const after = await applyEstimate(env, userId, m.id, est, { reason: `re-estimate: ${correction}`, source: "discord" });
       if (!after) throw new Error("No meal with that id");
-      return { before: view(m, zone), after: view(after, zone), assumptions: est.notes };
+      return { before: view(m, zone), after: { ...view(after, zone), items: est.items }, assumptions: est.notes };
     }
     case "update_meal": {
       const changes: Partial<Record<Editable, string | number | null>> = {};

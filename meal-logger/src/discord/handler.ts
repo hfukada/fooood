@@ -3,7 +3,7 @@ import { tz } from "../env";
 import { estimateMeal } from "../estimate";
 import { insertMeal, listMeals, toBase64, totals } from "../meals";
 import { BOT_LLM, chat } from "./chat";
-import { clearChat } from "./history";
+import { appendChat, clearChat } from "./history";
 import { resolveUser } from "./users";
 import { addDays, localDate, localDateTime, localDayRange, parseLocalDateTime } from "../time";
 import { type DownloadedImage, downloadImage, editOriginal, isImage, truncate } from "./api";
@@ -89,17 +89,24 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
     nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`,
   }, BOT_LLM);
   const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
-  await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: eatenAt.toISOString(), note, source: "discord" }, est, "logged from Discord");
+  const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: eatenAt.toISOString(), note, source: "discord" }, est, "logged from Discord");
   const { start, end } = localDayRange(localDate(eatenAt, zone), localDate(eatenAt, zone), zone);
   const day = totals(await listMeals(env, userId, start, end));
-  const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${Math.round(it.calories)} kcal`).join("\n");
-  return [
+  const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${macroLine(it)}`).join("\n");
+  const text = [
     `**${est.title}**: ${macroLine(est)}`,
     items,
     `_${est.confidence} confidence. ${est.notes}_`,
     `${eatenAt.getTime() === now.getTime() ? "Today" : localDateTime(eatenAt, zone)} total: ${macroLine(day)}`,
     "Wrong? Use `/ask` to fix it, e.g. `/ask that was a half portion`.",
   ].filter(Boolean).join("\n");
+  // So a follow-up /ask knows which meal "this" is. The meal is already saved, so a failure here only costs that context.
+  try {
+    await appendChat(env, userId, `/log ${note ?? ""}${att ? " (photo attached)" : ""}`.trim(), `${text}\n[meal_id: ${meal.id}]`);
+  } catch (e) {
+    console.error("could not save /log to chat history", e);
+  }
+  return text;
 }
 
 type Macros = { calories: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
