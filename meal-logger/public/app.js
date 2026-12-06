@@ -344,7 +344,7 @@ function loadChartJs() {
 }
 
 // Views: feed (default), trends and foods. The 7/30/90-day range is shared by trends and foods.
-const VIEWS = { feed: "feed", trends: "trends", foods: "foods" };
+const VIEWS = { feed: "feed", trends: "trends", foods: "foods", explore: "explore" };
 let view = "feed";
 function showView(v) {
   view = v;
@@ -352,6 +352,7 @@ function showView(v) {
   for (const b of document.querySelectorAll(".views button")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
   history.replaceState(null, "", v === "feed" ? location.pathname : `#${v}`);
   if (v === "trends") loadTrends(); else if (v === "foods") loadFoods();
+  else if (v === "explore") { explore.key = ""; loadExplore(); } // refetch on entry so new meals show
   else if (!feed.today) initFeed(); // first visit; afterwards the loaded feed is kept
   else { feed.label = ""; syncHeader(); if (!feed.loading) loadMore(); }
 }
@@ -453,15 +454,15 @@ function renderTrends() {
     <tbody>${[...shown].reverse().map((x) => `<tr><td>${x.day}</td>${METRICS.map((m) => `<td>${cell(x, m.key)}</td>`).join("")}</tr>`).join("")}</tbody>`;
 }
 // Chart colors come from CSS variables, so redraw when the system theme flips.
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderTrends);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { renderTrends(); if (view === "explore") renderExplore(); });
 
 // ---------- Foods: top contributors per nutrient ----------
 const foods = { group: "food", seq: 0 };
 $("foodNutrient").innerHTML = METRICS.map((m) => `<option value="${m.key}">${m.label}</option>`).join("");
 $("foodNutrient").onchange = () => loadFoods();
-for (const b of document.querySelectorAll(".seg button")) b.onclick = () => {
+for (const b of document.querySelectorAll("#foods .seg button")) b.onclick = () => {
   foods.group = b.dataset.group;
-  for (const x of document.querySelectorAll(".seg button")) x.setAttribute("aria-pressed", String(x === b));
+  for (const x of document.querySelectorAll("#foods .seg button")) x.setAttribute("aria-pressed", String(x === b));
   loadFoods();
 };
 let searchTimer;
@@ -500,6 +501,325 @@ async function loadFoods() {
     <div class="val">${fmt(x.value)} ${unit} <small>${x.share == null ? "" : `${x.share}%`}</small></div>`).join("");
   $("foodNote").textContent = d.missing ? `${d.missing} of ${d.items} items were logged before per-item ${of} and are not counted.` : "";
 }
+
+// ---------- Explore: filter, group and aggregate meals in the browser ----------
+// The server sends every meal and item in the date range; everything else (filters, grouping, sum/avg) happens here.
+const SLOTS = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["afternoon", "Afternoon"], ["dinner", "Dinner"], ["late", "Late night"]];
+const slotOf = (d) => { const h = d.getHours(); return h >= 5 && h < 11 ? "breakfast" : h >= 11 && h < 15 ? "lunch" : h >= 15 && h < 17 ? "afternoon" : h >= 17 && h < 22 ? "dinner" : "late"; };
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const wdOf = (d) => (d.getDay() + 6) % 7; // Monday = 0
+const X_FILTERS = [{ key: "category", label: "Category" }, { key: "food", label: "Food" }, { key: "slot", label: "Time of day" }, { key: "weekday", label: "Weekday" }];
+// Validated categorical order (styles.css); groups past the 7th fold into "Other".
+const SERIES = ["--k", "--p", "--c", "--f", "--fi", "--ca", "--vk"];
+const X_DEFAULT = { range: "30d", from: "", to: "", metric: "calories", agg: "sum", time: "day", group: "none", chart: "bar", filters: { category: [], food: [], slot: [], weekday: [] } };
+const xs = (() => {
+  try { const s = JSON.parse(localStorage.getItem("explore") || "{}"); return { ...X_DEFAULT, ...s, filters: { ...X_DEFAULT.filters, ...(s.filters ?? {}) } }; }
+  catch { return structuredClone(X_DEFAULT); }
+})();
+const explore = { data: null, key: "", seq: 0, chart: null, tab: "category", draft: null };
+const saveX = () => localStorage.setItem("explore", JSON.stringify(xs));
+
+function xBounds() {
+  const today = startOfDay(new Date()), end = addDays(today, 1), y = today.getFullYear(), mo = today.getMonth();
+  switch (xs.range) {
+    case "7d": return [addDays(end, -7), end];
+    case "90d": return [addDays(end, -90), end];
+    case "month": return [new Date(y, mo, 1), end];
+    case "lastmonth": return [new Date(y, mo - 1, 1), new Date(y, mo, 1)];
+    case "ytd": return [new Date(y, 0, 1), end];
+    case "12m": return [new Date(y, mo - 11, 1), end];
+    case "all": return [new Date(2000, 0, 1), end];
+    case "custom": {
+      let a = xs.from ? fromYmd(xs.from) : addDays(end, -30), b = xs.to ? addDays(fromYmd(xs.to), 1) : end;
+      if (b <= a) [a, b] = [addDays(b, -1), addDays(a, 1)];
+      return [a, b];
+    }
+    default: return [addDays(end, -30), end];
+  }
+}
+const rangeName = () => xs.range === "custom" ? `${xs.from || "…"} – ${xs.to || "today"}` : $("xRange").selectedOptions[0]?.textContent ?? "";
+
+async function loadExplore() {
+  syncXControls();
+  $("dayLabel").textContent = rangeName();
+  const [from, to] = xBounds();
+  const key = `${from.toISOString()}|${to.toISOString()}`;
+  if (explore.key !== key) {
+    const seq = ++explore.seq;
+    $("xStatus").textContent = "Loading…"; $("xStatus").classList.remove("error");
+    let d;
+    try { [d] = await Promise.all([api(`/api/explore?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`), loadChartJs()]); }
+    catch (e) { if (seq === explore.seq) { $("xStatus").textContent = e.message; $("xStatus").classList.add("error"); } return; }
+    if (seq !== explore.seq) return;
+    $("xStatus").textContent = "";
+    explore.data = prepExplore(d, from, to);
+    explore.key = key;
+  }
+  renderExplore();
+}
+
+function prepExplore(d, from, to) {
+  const catLabel = new Map([...d.categories.map((c) => [c.slug, c.label]), ["uncategorized", "Uncategorized"]]);
+  const catOrder = [...d.categories.map((c) => c.slug), "uncategorized"];
+  const meals = d.meals.map((m) => {
+    const at = new Date(m.eaten_at);
+    // Meals without items count as one uncategorized item carrying the meal totals.
+    const raw = m.items.length ? m.items : [{ name: m.title || "meal", ...Object.fromEntries(NUMERIC.map((k) => [k, m[k]])) }];
+    const items = raw.map((it) => ({ ...it, food: it.food || String(it.name ?? "").trim().toLowerCase() || "unknown", category: it.category || "uncategorized" }));
+    return { ...m, at, day: ymd(at), slot: slotOf(at), weekday: wdOf(at), items };
+  });
+  // "All time" starts at the first meal rather than the year 2000.
+  const start = xs.range === "all" && meals.length ? startOfDay(meals[0].at) : from;
+  return { meals, catLabel, catOrder, from: start, to };
+}
+
+const X_TIME = {
+  day: { key: (d) => ymd(d), start: (d) => startOfDay(d), next: (d) => addDays(d, 1), label: (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) },
+  week: { key: (d) => ymd(addDays(startOfDay(d), -wdOf(d))), start: (d) => addDays(startOfDay(d), -wdOf(d)), next: (d) => addDays(d, 7), label: (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) },
+  month: { key: (d) => ymd(d).slice(0, 7), start: (d) => new Date(d.getFullYear(), d.getMonth(), 1), next: (d) => new Date(d.getFullYear(), d.getMonth() + 1, 1), label: (d) => d.toLocaleDateString(undefined, { month: "short", year: "2-digit" }) },
+  total: { key: () => "all", start: (d) => d, next: () => null, label: () => "Total" },
+};
+
+function groupInfo(g, data) {
+  switch (g) {
+    case "category": return { of: (r) => r.item.category, label: (k) => data.catLabel.get(k) ?? k };
+    case "food": return { of: (r) => r.item.food, label: (k) => k };
+    case "slot": return { of: (r) => r.meal.slot, label: (k) => Object.fromEntries(SLOTS)[k], order: SLOTS.map((s) => s[0]) };
+    case "weekday": return { of: (r) => String(r.meal.weekday), label: (k) => WEEKDAYS[k], order: WEEKDAYS.map((_, i) => String(i)) };
+    default: return { of: () => "all", label: () => METRICS.find((m) => m.key === xs.metric).label };
+  }
+}
+
+function xCompute() {
+  const data = explore.data, f = xs.filters, metric = xs.metric;
+  const sets = Object.fromEntries(Object.keys(f).map((k) => [k, f[k].length ? new Set(f[k].map(String)) : null]));
+  // Item-level grouping or filters work from items; otherwise from meal totals (which include hand edits that items don't).
+  const itemLevel = xs.group === "category" || xs.group === "food" || sets.category || sets.food;
+  const dayOk = (m) => !sets.weekday || sets.weekday.has(String(m.weekday));
+  const T = X_TIME[xs.time];
+
+  // Avg / day divides by days with anything logged in the bucket (respecting the weekday filter only).
+  const days = new Map(), allDays = new Set();
+  for (const m of data.meals) if (dayOk(m)) {
+    const b = T.key(m.at);
+    if (!days.has(b)) days.set(b, new Set());
+    days.get(b).add(m.day); allDays.add(m.day);
+  }
+
+  const recs = []; let missing = 0, considered = 0;
+  for (const m of data.meals) {
+    if (!dayOk(m) || (sets.slot && !sets.slot.has(m.slot))) continue;
+    if (itemLevel) {
+      for (const it of m.items) {
+        if ((sets.category && !sets.category.has(it.category)) || (sets.food && !sets.food.has(it.food))) continue;
+        considered++;
+        if (it[metric] == null) { missing++; continue; }
+        recs.push({ meal: m, item: it, v: Number(it[metric]) });
+      }
+    } else {
+      considered++;
+      if (m[metric] == null) { missing++; continue; }
+      recs.push({ meal: m, v: Number(m[metric]) });
+    }
+  }
+
+  const G = groupInfo(xs.group, data);
+  const groups = new Map(); // key -> { key, sum, byBucket: Map, meals: Set, n }
+  for (const r of recs) {
+    const k = G.of(r), b = T.key(r.meal.at);
+    let g = groups.get(k);
+    if (!g) groups.set(k, g = { key: k, label: G.label(k), sum: 0, byBucket: new Map(), meals: new Set(), n: 0 });
+    g.sum += r.v; g.n++; g.meals.add(r.meal.id);
+    g.byBucket.set(b, (g.byBucket.get(b) ?? 0) + r.v);
+  }
+
+  const buckets = [];
+  for (let d = T.start(data.from); d && d < data.to; d = T.next(d)) buckets.push({ key: T.key(d), label: T.label(d), date: d });
+  const avg = xs.agg === "avg";
+  const per = (sum, b) => { if (!avg) return sum; const n = b === undefined ? allDays.size : days.get(b)?.size ?? 0; return n ? sum / n : null; };
+
+  let list = [...groups.values()].map((g) => ({ ...g, value: per(g.sum) }));
+  if (G.order) list.sort((a, b) => G.order.indexOf(a.key) - G.order.indexOf(b.key));
+  else list.sort((a, b) => b.sum - a.sum);
+  const grand = list.reduce((s, g) => s + g.sum, 0);
+  for (const g of list) g.share = grand ? (g.sum / grand) * 100 : null;
+  // Color follows the entity for fixed dimensions (time of day, weekday); by rank for open-ended ones.
+  const byRank = !G.order;
+  const ranked = byRank ? list : [...list].sort((a, b) => b.sum - a.sum);
+  const top = new Set(ranked.slice(0, ranked.length > SERIES.length ? SERIES.length - 1 : SERIES.length).map((g) => g.key));
+  list.forEach((g) => {
+    if (xs.group === "none") g.color = METRICS.find((m) => m.key === metric).color;
+    else if (!top.has(g.key)) g.color = null;
+    else g.color = byRank ? SERIES[ranked.indexOf(g)] : SERIES[G.order.indexOf(g.key) % SERIES.length];
+  });
+  return { list, buckets, per, grand, total: per(grand), days: allDays.size, missing, considered, recs: recs.length, itemLevel };
+}
+
+function renderExplore() {
+  if (!explore.data) return;
+  const c = xCompute();
+  const m = METRICS.find((x) => x.key === xs.metric), unit = m.unit, avg = xs.agg === "avg";
+  const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim();
+  const meals = new Set(c.list.flatMap((g) => [...g.meals])).size;
+
+  $("xHeadline").textContent = c.total == null ? "Nothing logged" : `${fmt(c.total)} ${unit}${avg ? " / day" : ""}`;
+  $("xSub").textContent = c.total == null ? "" :
+    ` ${m.label.toLowerCase()} · ${avg ? `avg over ${c.days} logged day${c.days === 1 ? "" : "s"}` : `total over ${c.days} logged day${c.days === 1 ? "" : "s"}`} · ${meals} meal${meals === 1 ? "" : "s"}`;
+
+  // Chart: hidden for Total (the breakdown below is the chart) and when there's nothing to plot.
+  explore.chart?.destroy(); explore.chart = null;
+  const showChart = xs.time !== "total" && c.list.length > 0;
+  $("xChartBox").hidden = !showChart;
+  if (showChart) {
+    const shown = c.list.filter((g) => g.color);
+    const rest = c.list.filter((g) => !g.color);
+    const series = shown.map((g) => ({ label: g.label, color: v(g.color), data: c.buckets.map((b) => g.byBucket.has(b.key) ? c.per(g.byBucket.get(b.key), b.key) : (xs.chart === "line" ? (c.per(0, b.key) ?? null) : null)) }));
+    if (rest.length) series.push({ label: `Other (${rest.length})`, color: v("--muted"), data: c.buckets.map((b) => { const s = rest.reduce((a, g) => a + (g.byBucket.get(b.key) ?? 0), 0); return s ? c.per(s, b.key) : null; }) });
+    const stacked = xs.chart === "bar" && series.length > 1, line = xs.chart === "line";
+    const datasets = series.map((s, i) => line
+      ? { type: "line", label: s.label, data: s.data, borderColor: s.color, backgroundColor: s.color, borderWidth: 2, pointRadius: c.buckets.length > 40 ? 0 : 3, pointHitRadius: 8, tension: 0.25, spanGaps: true }
+      : { type: "bar", label: s.label, data: s.data, backgroundColor: s.color, borderColor: v("--card"), borderWidth: stacked ? { top: 2 } : 0,
+          borderRadius: i === series.length - 1 || !stacked ? { topLeft: 4, topRight: 4 } : 0, borderSkipped: false, maxBarThickness: 28 });
+    // Goal range lines only where the number is a whole day's intake: ungrouped, unfiltered by item or time of day, per day.
+    const g = rangeOf(xs.metric);
+    if (xs.group === "none" && !c.itemLevel && !xs.filters.slot.length && (avg || xs.time === "day") && hasRange(g)) {
+      for (const [lab, at] of [["Min", g.min], ["Max", g.max]]) if (at != null)
+        datasets.push({ type: "line", label: `Goal ${lab.toLowerCase()}`, data: c.buckets.map(() => at), borderColor: v("--muted"), borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, pointHitRadius: 0 });
+    }
+    $("xCanvas").setAttribute("aria-label", `${m.label} ${avg ? "average per day" : "total"} by ${xs.time}${xs.group === "none" ? "" : `, grouped by ${xs.group}`}`);
+    explore.chart = new Chart($("xCanvas"), {
+      data: { labels: c.buckets.map((b) => b.label), datasets },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: { display: datasets.length > 1, position: "top", align: "start", labels: { boxWidth: 10, boxHeight: 10, color: v("--muted"), font: { size: 11 } } },
+          tooltip: {
+            filter: (i) => i.parsed.y != null && !(stacked && i.parsed.y === 0),
+            callbacks: {
+              label: (t) => `${t.dataset.label}: ${fmt(t.parsed.y)} ${unit}`,
+              footer: (items) => stacked && items.length > 1 ? `Total: ${fmt(items.filter((i) => !i.dataset.label.startsWith("Goal")).reduce((s, i) => s + (i.parsed.y ?? 0), 0))} ${unit}` : "",
+            },
+          },
+        },
+        scales: {
+          x: { stacked, grid: { display: false }, ticks: { color: v("--muted"), maxTicksLimit: 7, maxRotation: 0 } },
+          y: { stacked, beginAtZero: true, grid: { color: v("--line") }, border: { display: false }, ticks: { color: v("--muted"), maxTicksLimit: 5 } },
+        },
+      },
+    });
+  }
+
+  // Breakdown: one row per group (tap to drill in), or per time bucket when ungrouped.
+  const per = avg ? " / day" : "";
+  let rows;
+  if (xs.group === "none") {
+    $("xTableTitle").textContent = xs.time === "total" ? "" : `By ${xs.time}`;
+    const g = c.list[0];
+    rows = xs.time === "total" ? [] : [...c.buckets].reverse().filter((b) => g?.byBucket.has(b.key)).map((b) => ({ label: b.label, sub: "", value: c.per(g.byBucket.get(b.key), b.key), color: m.color }));
+  } else {
+    const dim = { category: "categories", food: "foods", slot: "times of day", weekday: "weekdays" }[xs.group];
+    $("xTableTitle").textContent = `${c.list.length} ${dim}`;
+    rows = c.list.slice(0, 100).map((g) => ({
+      key: g.key, label: g.label, color: g.color ?? "--muted", value: g.value, share: g.share,
+      sub: `${c.itemLevel ? `${g.n}× in ` : ""}${g.meals.size} meal${g.meals.size === 1 ? "" : "s"}`,
+    }));
+  }
+  const max = Math.max(...rows.map((x) => x.value ?? 0)) || 1;
+  $("xRows").innerHTML = rows.length === 0 ? (xs.time === "total" && xs.group === "none" ? "" : `<p class="muted" style="grid-column:1/-1">Nothing matches.</p>`) : rows.map((x) => `
+    <div class="name" title="${escapeHtml(x.label)}">${x.key != null ? `<button type="button" class="link" data-key="${escapeHtml(x.key)}">${escapeHtml(x.label)}</button>` : escapeHtml(x.label)}${x.sub ? `<small>${escapeHtml(x.sub)}</small>` : ""}</div>
+    <div class="track"><div class="fill" style="width:${((x.value ?? 0) / max) * 100}%;background:var(${x.color})"></div></div>
+    <div class="val">${fmt(x.value)} ${unit}${per} <small>${x.share == null ? "" : `${Math.round(x.share)}%`}</small></div>`).join("");
+  const what = c.itemLevel ? "items" : "meals";
+  $("xNote").textContent = [
+    c.missing ? `${c.missing} of ${c.considered} ${what} have no ${m.label.toLowerCase()} value and aren't counted.` : "",
+    c.list.length > 100 ? `Showing the top 100 of ${c.list.length}.` : "",
+  ].filter(Boolean).join(" ");
+}
+
+// Drill down: tapping a group filters to it and moves to the next finer grouping.
+$("xRows").onclick = (e) => {
+  const b = e.target.closest("button[data-key]");
+  if (!b) return;
+  const g = xs.group;
+  xs.filters[g] = [b.dataset.key];
+  xs.group = g === "category" ? "food" : "none";
+  if (xs.time === "total" && xs.group === "none") xs.time = "day";
+  saveX(); syncXControls(); renderExplore();
+};
+
+function syncXControls() {
+  $("xRange").value = xs.range;
+  $("xCustom").hidden = xs.range !== "custom";
+  $("xFrom").value = xs.from; $("xTo").value = xs.to;
+  $("xMetric").value = xs.metric;
+  for (const seg of document.querySelectorAll("#explore .seg[data-x]"))
+    for (const b of seg.querySelectorAll("button")) b.setAttribute("aria-pressed", String(xs[seg.dataset.x] === b.dataset.v));
+  $("xChartCtl").hidden = xs.time === "total";
+  const n = Object.values(xs.filters).filter((a) => a.length).length;
+  $("xFiltersBtn").textContent = n ? `Filters (${n})` : "Filters";
+  $("xChips").innerHTML = X_FILTERS.filter((f) => xs.filters[f.key].length).map((f) => {
+    const vals = xs.filters[f.key].map((k) => optionLabel(f.key, k));
+    return `<span class="chip">${f.label}: ${escapeHtml(vals.length > 2 ? `${vals.length} selected` : vals.join(", "))}<button type="button" data-clear="${f.key}" aria-label="Remove ${f.label} filter">×</button></span>`;
+  }).join("");
+}
+const optionLabel = (key, k) => key === "category" ? explore.data?.catLabel.get(k) ?? k : key === "slot" ? Object.fromEntries(SLOTS)[k] : key === "weekday" ? WEEKDAYS[k] : k;
+
+$("xMetric").innerHTML = METRICS.map((m) => `<option value="${m.key}">${m.label}</option>`).join("");
+$("xMetric").onchange = () => { xs.metric = $("xMetric").value; saveX(); renderExplore(); };
+$("xRange").onchange = () => {
+  xs.range = $("xRange").value;
+  if (xs.range === "custom" && !xs.from) { const [a, b] = xBounds(); xs.from = ymd(a); xs.to = ymd(addDays(b, -1)); }
+  saveX(); loadExplore();
+};
+$("xFrom").onchange = $("xTo").onchange = () => { xs.from = $("xFrom").value; xs.to = $("xTo").value; saveX(); loadExplore(); };
+for (const seg of document.querySelectorAll("#explore .seg[data-x]"))
+  for (const b of seg.querySelectorAll("button")) b.onclick = () => { xs[seg.dataset.x] = b.dataset.v; saveX(); syncXControls(); renderExplore(); };
+$("xChips").onclick = (e) => { const k = e.target.dataset?.clear; if (k) { xs.filters[k] = []; saveX(); syncXControls(); renderExplore(); } };
+
+// Filters dialog: filter types on the left, a searchable checklist on the right. Changes apply on "Apply".
+function filterOptions(key) {
+  const d = explore.data;
+  if (key === "slot") return SLOTS.map(([k, label]) => ({ k, label }));
+  if (key === "weekday") return WEEKDAYS.map((label, i) => ({ k: String(i), label }));
+  const counts = new Map();
+  for (const m of d?.meals ?? []) for (const it of m.items) counts.set(it[key], (counts.get(it[key]) ?? 0) + 1);
+  for (const k of explore.draft[key]) if (!counts.has(k)) counts.set(k, 0);
+  const keys = [...counts.keys()];
+  if (key === "category") keys.sort((a, b) => d.catOrder.indexOf(a) - d.catOrder.indexOf(b));
+  else keys.sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
+  return keys.map((k) => ({ k, label: optionLabel(key, k), n: counts.get(k) }));
+}
+function renderFilterDialog() {
+  const tab = explore.tab, draft = explore.draft;
+  $("xFilterTabs").innerHTML = X_FILTERS.map((f) => `<button type="button" data-tab="${f.key}" aria-pressed="${f.key === tab}">${f.label}${draft[f.key].length ? ` <b>${draft[f.key].length}</b>` : ""}</button>`).join("");
+  const q = $("xFilterSearch").value.trim().toLowerCase();
+  const sel = new Set(draft[tab]);
+  const opts = filterOptions(tab).filter((o) => !q || o.label.toLowerCase().includes(q));
+  explore.visible = opts.map((o) => o.k);
+  $("xFilterList").innerHTML = opts.length === 0 ? `<p class="muted">No matches.</p>` : opts.slice(0, 300).map((o) =>
+    `<label><input type="checkbox" value="${escapeHtml(o.k)}" ${sel.has(o.k) ? "checked" : ""} /> <span>${escapeHtml(o.label)}</span>${o.n != null ? `<small class="muted">${o.n}</small>` : ""}</label>`).join("");
+}
+$("xFiltersBtn").onclick = () => {
+  explore.draft = structuredClone(xs.filters);
+  $("xFilterSearch").value = "";
+  renderFilterDialog();
+  $("xFilters").showModal();
+};
+$("xFilterTabs").onclick = (e) => { const b = e.target.closest("button[data-tab]"); if (b) { explore.tab = b.dataset.tab; $("xFilterSearch").value = ""; renderFilterDialog(); } };
+$("xFilterSearch").oninput = renderFilterDialog;
+$("xFilterList").onchange = (e) => {
+  const k = e.target.value, arr = explore.draft[explore.tab];
+  explore.draft[explore.tab] = e.target.checked ? [...arr, k] : arr.filter((x) => x !== k);
+  renderFilterDialog();
+};
+$("xSelAll").onclick = () => { explore.draft[explore.tab] = [...new Set([...explore.draft[explore.tab], ...explore.visible])]; renderFilterDialog(); };
+$("xSelNone").onclick = () => { const vis = new Set(explore.visible); explore.draft[explore.tab] = explore.draft[explore.tab].filter((k) => !vis.has(k)); renderFilterDialog(); };
+$("xClearAll").onclick = () => { for (const k of Object.keys(explore.draft)) explore.draft[k] = []; renderFilterDialog(); };
+$("xFilters").onclose = () => {
+  if ($("xFilters").returnValue !== "apply") return;
+  xs.filters = explore.draft; saveX(); syncXControls(); renderExplore();
+};
 
 function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 

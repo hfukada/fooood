@@ -18,6 +18,7 @@
       <button class="small" data-view="feed" aria-pressed="true">Meals</button>
       <button class="small" data-view="trends" aria-pressed="false">Trends</button>
       <button class="small" data-view="foods" aria-pressed="false">Foods</button>
+      <button class="small" data-view="explore" aria-pressed="false">Explore</button>
     </nav>
   </header>
 
@@ -79,6 +80,82 @@
       <p id="foodNote" class="muted food-note"></p>
     </section>
   </main>
+
+  <main id="explore" hidden>
+    <div class="x-bar">
+      <select id="xRange" aria-label="Date range">
+        <option value="7d">Last 7 days</option>
+        <option value="30d">Last 30 days</option>
+        <option value="90d">Last 90 days</option>
+        <option value="month">This month</option>
+        <option value="lastmonth">Last month</option>
+        <option value="ytd">Year to date</option>
+        <option value="12m">Last 12 months</option>
+        <option value="all">All time</option>
+        <option value="custom">Custom…</option>
+      </select>
+      <button id="xFiltersBtn" class="small" type="button">Filters</button>
+    </div>
+    <div id="xCustom" class="x-custom" hidden>
+      <label>From <input id="xFrom" type="date" /></label>
+      <label>To <input id="xTo" type="date" /></label>
+    </div>
+    <div id="xChips" class="x-chips"></div>
+
+    <section class="card x-controls">
+      <label>Nutrient <select id="xMetric"></select></label>
+      <div class="x-ctl"><span>Value</span><div class="seg" data-x="agg" role="group" aria-label="Aggregation">
+        <button class="small" type="button" data-v="sum">Sum</button>
+        <button class="small" type="button" data-v="avg">Avg / day</button>
+      </div></div>
+      <div class="x-ctl"><span>Time</span><div class="seg" data-x="time" role="group" aria-label="Time frame">
+        <button class="small" type="button" data-v="day">Day</button>
+        <button class="small" type="button" data-v="week">Week</button>
+        <button class="small" type="button" data-v="month">Month</button>
+        <button class="small" type="button" data-v="total">Total</button>
+      </div></div>
+      <div class="x-ctl"><span>Group</span><div class="seg wrap" data-x="group" role="group" aria-label="Group by">
+        <button class="small" type="button" data-v="none">None</button>
+        <button class="small" type="button" data-v="category">Category</button>
+        <button class="small" type="button" data-v="food">Food</button>
+        <button class="small" type="button" data-v="slot">Time of day</button>
+        <button class="small" type="button" data-v="weekday">Weekday</button>
+      </div></div>
+      <div class="x-ctl" id="xChartCtl"><span>Chart</span><div class="seg" data-x="chart" role="group" aria-label="Chart type">
+        <button class="small" type="button" data-v="bar">Bars</button>
+        <button class="small" type="button" data-v="line">Lines</button>
+      </div></div>
+    </section>
+
+    <p id="xStatus" class="status" role="status"></p>
+    <section class="card">
+      <div class="x-head"><b id="xHeadline"></b><span id="xSub" class="muted"></span></div>
+      <div id="xChartBox" class="chart-box x-chart"><canvas id="xCanvas" role="img"></canvas></div>
+    </section>
+    <section class="card">
+      <h3 id="xTableTitle" class="food-title"></h3>
+      <div id="xRows" class="food-rows x-rows"></div>
+      <p id="xNote" class="muted food-note"></p>
+    </section>
+  </main>
+
+  <dialog id="xFilters">
+    <form method="dialog" class="x-filter-form">
+      <h2>Filters</h2>
+      <div class="x-filter-body">
+        <nav id="xFilterTabs" class="x-tabs" aria-label="Filter type"></nav>
+        <div class="x-pane">
+          <input id="xFilterSearch" type="search" placeholder="Search" autocomplete="off" />
+          <div class="row start"><button type="button" id="xSelAll" class="small">Select all</button><button type="button" id="xSelNone" class="small">Clear</button></div>
+          <div id="xFilterList" class="x-list"></div>
+        </div>
+      </div>
+      <div class="row">
+        <button type="button" id="xClearAll">Clear all</button>
+        <button value="apply" class="primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="goalsDialog">
     <form method="dialog" id="goalsForm">

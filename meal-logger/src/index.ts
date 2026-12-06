@@ -5,7 +5,7 @@ import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./es
 import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, rowToEstimate, toApi, toBase64, updateMeal, type Editable } from "./meals";
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
-import { foodStats, parseFoodQuery } from "./foods";
+import { foodStats, loadCategories, parseFoodQuery } from "./foods";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
 const app = new Hono<Ctx>();
@@ -101,6 +101,24 @@ app.get("/api/foods", async (c) => {
     throw e;
   }
   return c.json(await foodStats(c.env, c.get("user").id, q));
+});
+
+// Raw data for the Explore view: every meal in [from, to) with its items, plus category labels. The browser filters and aggregates.
+app.get("/api/explore", async (c) => {
+  const from = c.req.query("from");
+  const to = c.req.query("to");
+  if (!from || !to) return c.json({ error: "from and to are required" }, 400);
+  const [meals, categories] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id, eaten_at, title, calories, protein_g, carbs_g, fat_g, fiber_g, calcium_mg, vitamin_k_mcg, items_json
+       FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ? ORDER BY eaten_at LIMIT 20000`,
+    ).bind(c.get("user").id, from, to).all<Record<string, unknown> & { items_json: string | null }>(),
+    loadCategories(c.env),
+  ]);
+  return c.json({
+    categories,
+    meals: meals.results.map(({ items_json, ...m }) => ({ ...m, items: items_json ? JSON.parse(items_json) : [] })),
+  });
 });
 
 // Log a meal: photo and/or note -> Claude estimate -> saved row. The photo is used for the estimate only, not stored.
