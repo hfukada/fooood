@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import type { Env, User } from "./env";
-import { getEmail, getOrCreateUser, isAllowed } from "./auth";
+import { authenticate, authRoutes, getOrCreateUser } from "./auth";
 import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
-import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, photoKey, rowToEstimate, toApi, toBase64, updateMeal, type Editable } from "./meals";
+import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, rowToEstimate, toApi, toBase64, updateMeal, type Editable } from "./meals";
 import { handleDiscord } from "./discord/handler";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
@@ -11,11 +11,14 @@ const app = new Hono<Ctx>();
 // Discord interactions. Discord signs its own requests, so this path needs a Cloudflare Access bypass policy.
 app.post("/discord/interactions", (c) => handleDiscord(c.req.raw, c.env, c.executionCtx));
 
+app.route("/auth", authRoutes);
+
 app.use("/api/*", async (c, next) => {
-  const email = await getEmail(c.req.raw, c.env);
-  if (!email) return c.json({ error: "Not signed in" }, 401);
-  if (!isAllowed(email, c.env)) return c.json({ error: "This account is not allowed" }, 403);
-  c.set("user", await getOrCreateUser(c.env, email));
+  const auth = await authenticate(c);
+  if ("status" in auth) {
+    return c.json({ error: auth.status === 401 ? "Not signed in" : "This account is not allowed" }, auth.status);
+  }
+  c.set("user", await getOrCreateUser(c.env, auth.email));
   await next();
 });
 
@@ -61,7 +64,7 @@ app.get("/api/summary", async (c) => {
   return c.json(results);
 });
 
-// Log a meal: photo and/or note -> Claude estimate -> saved row.
+// Log a meal: photo and/or note -> Claude estimate -> saved row. The photo is used for the estimate only, not stored.
 app.post("/api/meals", async (c) => {
   const user = c.get("user");
   const form = await c.req.formData();
@@ -71,29 +74,22 @@ app.post("/api/meals", async (c) => {
 
   let imageBase64: string | undefined;
   let mediaType: ImageType | undefined;
-  let bytes: ArrayBuffer | undefined;
   if (photo && typeof photo !== "string" && photo.size > 0) {
     if (!isImageType(photo.type)) return c.json({ error: `Unsupported image type ${photo.type}` }, 400);
     if (photo.size > MAX_IMAGE_BYTES) return c.json({ error: "Photo is larger than 5 MB" }, 400);
-    bytes = await photo.arrayBuffer();
-    imageBase64 = toBase64(bytes);
+    imageBase64 = toBase64(await photo.arrayBuffer());
     mediaType = photo.type;
   }
   if (!imageBase64 && !note) return c.json({ error: "Add a photo or a note" }, 400);
 
   const estimate = await estimateMeal(c.env, { imageBase64, mediaType, note: note ?? undefined });
 
-  const id = crypto.randomUUID();
-  let key: string | null = null;
-  if (bytes && mediaType) {
-    key = photoKey(user.id, id, mediaType);
-    await c.env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: mediaType } });
-  }
-  const row = await insertMeal(c.env, { id, userId: user.id, eatenAt, photoKey: key, note, source: "web" }, estimate, "logged from web");
+  const row = await insertMeal(c.env, { id: crypto.randomUUID(), userId: user.id, eatenAt, note, source: "web" }, estimate, "logged from web");
   return c.json({ ...toApi(row), notes: estimate.notes }, 201);
 });
 
 // Ask Claude to revise a meal from a plain-language correction ("half portion", "no rice, add an egg").
+// Works from the previous estimate and note; the original photo isn't kept.
 app.post("/api/meals/:id/revise", async (c) => {
   const user = c.get("user");
   const meal = await getMeal(c.env, user.id, c.req.param("id"));
@@ -101,19 +97,7 @@ app.post("/api/meals/:id/revise", async (c) => {
   const { correction } = await c.req.json<{ correction?: string }>();
   if (!correction?.trim()) return c.json({ error: "Say what to change" }, 400);
 
-  let imageBase64: string | undefined;
-  let mediaType: ImageType | undefined;
-  if (meal.photo_key) {
-    const obj = await c.env.PHOTOS.get(meal.photo_key);
-    if (obj) {
-      imageBase64 = toBase64(await obj.arrayBuffer());
-      const type = obj.httpMetadata?.contentType;
-      mediaType = isImageType(type) ? type : "image/jpeg";
-    }
-  }
   const estimate = await estimateMeal(c.env, {
-    imageBase64,
-    mediaType,
     note: meal.note ?? undefined,
     previous: rowToEstimate(meal),
     correction: correction.trim(),
@@ -144,16 +128,6 @@ app.delete("/api/meals/:id", async (c) => {
   const gone = await deleteMeal(c.env, user.id, c.req.param("id"), { reason: "deleted in web app", source: "web" });
   if (!gone) return c.json({ error: "Not found" }, 404);
   return c.body(null, 204);
-});
-
-app.get("/api/meals/:id/photo", async (c) => {
-  const meal = await getMeal(c.env, c.get("user").id, c.req.param("id"));
-  if (!meal?.photo_key) return c.json({ error: "Not found" }, 404);
-  const obj = await c.env.PHOTOS.get(meal.photo_key);
-  if (!obj) return c.json({ error: "Not found" }, 404);
-  return new Response(obj.body, {
-    headers: { "Content-Type": obj.httpMetadata?.contentType ?? "image/jpeg", "Cache-Control": "private, max-age=86400" },
-  });
 });
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

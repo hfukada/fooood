@@ -2,9 +2,9 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { Env } from "../env";
 import { model, tz } from "../env";
-import { estimateMeal, type EstimateOptions, type ImageType, isImageType } from "../estimate";
+import { estimateMeal, type EstimateOptions } from "../estimate";
 import { client, fallback, textOf } from "../llm";
-import { applyEstimate, deleteMeal, type Editable, getMeal, insertMeal, listMeals, type MealRow, rowToEstimate, toBase64, totals, updateMeal } from "../meals";
+import { applyEstimate, deleteMeal, type Editable, getMeal, insertMeal, listMeals, type MealRow, rowToEstimate, totals, updateMeal } from "../meals";
 import { localDate, localDateTime, localDayRange, parseLocalDateTime } from "../time";
 import { appendChat, loadChat } from "./history";
 
@@ -15,7 +15,7 @@ import { appendChat, loadChat } from "./history";
 export const BOT_LLM: EstimateOptions = { effort: "low", timeout: 25_000, maxRetries: 0 };
 
 const SYSTEM = `You are a friendly nutrition assistant inside Discord for a small household meal tracker.
-Users log meals by photo; estimates were made by an AI and are often off. Your job is to answer questions about what they ate and fix the numbers when they tell you something is wrong.
+Users log meals by photo or text; estimates were made by an AI and are often off. Photos are not kept after logging. Your job is to answer questions about what they ate and fix the numbers when they tell you something is wrong.
 
 Rules:
 - Use the tools to look up meals before answering questions about them. Never invent meal ids.
@@ -43,7 +43,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
   {
     name: "re_estimate_meal",
-    description: "Re-run the nutrition estimate for a meal (using its photo if it has one) with the user's correction, and save the result.",
+    description: "Re-run the nutrition estimate for a meal from its previous estimate, its original note and the user's correction, and save the result. The original photo is not available.",
     input_schema: {
       type: "object", additionalProperties: false, required: ["meal_id", "correction"],
       properties: { meal_id: { type: "string" }, correction: { type: "string", description: "What the user said is wrong, in their words plus any detail from the chat" } },
@@ -131,7 +131,7 @@ function view(m: MealRow, zone: string) {
   return {
     id: m.id, title: m.title, eaten_at_local: localDateTime(new Date(m.eaten_at), zone),
     calories: r(m.calories), protein_g: r(m.protein_g), carbs_g: r(m.carbs_g), fat_g: r(m.fat_g),
-    fiber_g: r(m.fiber_g), confidence: m.confidence, has_photo: !!m.photo_key,
+    fiber_g: r(m.fiber_g), confidence: m.confidence,
   };
 }
 
@@ -160,16 +160,7 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
       const m = await getMeal(env, userId, str(input.meal_id, "meal_id"));
       if (!m) throw new Error("No meal with that id");
       const correction = str(input.correction, "correction");
-      let imageBase64: string | undefined, mediaType: ImageType | undefined;
-      if (m.photo_key) {
-        const obj = await env.PHOTOS.get(m.photo_key);
-        if (obj) {
-          imageBase64 = toBase64(await obj.arrayBuffer());
-          const type = obj.httpMetadata?.contentType;
-          mediaType = isImageType(type) ? type : "image/jpeg";
-        }
-      }
-      const est = await estimateMeal(env, { imageBase64, mediaType, note: m.note ?? undefined, previous: rowToEstimate(m), correction }, BOT_LLM);
+      const est = await estimateMeal(env, { note: m.note ?? undefined, previous: rowToEstimate(m), correction }, BOT_LLM);
       const after = await applyEstimate(env, userId, m.id, est, { reason: `re-estimate: ${correction}`, source: "discord" });
       if (!after) throw new Error("No meal with that id");
       return { before: view(m, zone), after: view(after, zone), assumptions: est.notes };
@@ -200,7 +191,7 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
         when = d;
       }
       const est = await estimateMeal(env, { note: description }, BOT_LLM);
-      const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: when.toISOString(), photoKey: null, note: description, source: "discord" }, est, "added from chat");
+      const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: when.toISOString(), note: description, source: "discord" }, est, "added from chat");
       return { ...view(meal, zone), assumptions: est.notes };
     }
     case "delete_meal": {

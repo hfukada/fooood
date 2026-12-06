@@ -4,29 +4,24 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*", "/discord/*"] },
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*", "/auth/*", "/discord/*"] },
   "d1_databases": [
     // Create with: npx wrangler d1 create meal-logger   (then paste the id here)
-    { "binding": "DB", "database_name": "meal-logger", "database_id": "REPLACE_WITH_D1_ID", "migrations_dir": "migrations" }
-  ],
-  "r2_buckets": [
-    // Create with: npx wrangler r2 bucket create meal-logger-photos
-    { "binding": "PHOTOS", "bucket_name": "meal-logger-photos" }
+    { "binding": "DB", "database_name": "meal-logger", "database_id": "841183b3-8b01-4dc5-a8f4-354f8ca488b5", "migrations_dir": "migrations" }
   ],
   "vars": {
-    // Cloudflare Access (Google login). Team domain looks like "yourteam.cloudflareaccess.com".
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": "",
-    // Comma-separated Google emails allowed in (second safety net behind Access).
-    "ALLOWED_EMAILS": "",
+    // Google OAuth client id for "Sign in with Google" (Google Cloud Console > Credentials).
+    "GOOGLE_CLIENT_ID": "414004564276-6df3n9ahqq3c1a44gfii51np7h45edjr.apps.googleusercontent.com",
+    // Comma-separated Google emails allowed to sign in. Empty lets nobody in.
+    "ALLOWED_EMAILS": "bl00asparagus@gmail.com,shikiyokasei@gmail.com,hiroshi@fukada.us",
     "CLAUDE_MODEL": "claude-opus-5-5",
     // Discord user id -> Google account email, comma-separated.
     // Example: "123456789012345678:you@gmail.com,234567890123456789:partner@gmail.com"
-    "DISCORD_USER_MAP": ""
-    // TIMEZONE (Discord bot's "today" and meal times) comes from .env locally; defaults to the machine's zone.
+    "DISCORD_USER_MAP": "197157175532060672:bl00asparagus@gmail.com",
+    // IANA zone for the Discord bot's "today" and meal times.
+    "TIMEZONE": "Asia/Tokyo"
   }
-  // Secrets (not in this file), set with: npx wrangler secret put NAME
-  //   ANTHROPIC_API_KEY
-  //   DISCORD_PUBLIC_KEY, DISCORD_APPLICATION_ID  (Discord developer portal, General Information)
+  // Everything here is deployed and committed: no secrets. Local overrides go in .env.
+  // Secrets live in .env.prod (see .env.prod.example) and are pushed with: npm run secrets:push
   // DISCORD_BOT_TOKEN is only needed locally, by scripts/register-commands.ts.
 }

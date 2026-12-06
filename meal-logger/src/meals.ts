@@ -1,12 +1,11 @@
 // Meal data access shared by the web API and the Discord bot. Every query is scoped to a user id.
 import type { Env } from "./env";
-import type { EstimateResult, ImageType, PreviousEstimate } from "./estimate";
+import type { EstimateResult, PreviousEstimate } from "./estimate";
 
 export interface MealRow {
   id: string;
   user_id: string;
   eaten_at: string;
-  photo_key: string | null;
   note: string | null;
   title: string | null;
   calories: number | null;
@@ -29,16 +28,9 @@ export type Source = "web" | "discord";
 const now = () => new Date().toISOString();
 
 export function toApi(m: MealRow) {
-  const { items_json, photo_key, ...rest } = m;
-  return {
-    ...rest,
-    items: items_json ? JSON.parse(items_json) : [],
-    photo_url: photo_key ? `/api/meals/${m.id}/photo` : null,
-  };
+  const { items_json, ...rest } = m;
+  return { ...rest, items: items_json ? JSON.parse(items_json) : [] };
 }
-
-export const photoKey = (userId: string, mealId: string, mediaType: ImageType) =>
-  `photos/${userId}/${mealId}.${mediaType.split("/")[1].replace("jpeg", "jpg")}`;
 
 export async function getMeal(env: Env, userId: string, id: string) {
   return env.DB.prepare("SELECT * FROM meals WHERE id = ? AND user_id = ?").bind(id, userId).first<MealRow>();
@@ -54,21 +46,21 @@ export async function listMeals(env: Env, userId: string, from: string, to: stri
 
 export async function insertMeal(
   env: Env,
-  m: { id: string; userId: string; eatenAt: string; photoKey: string | null; note: string | null; source: Source },
+  m: { id: string; userId: string; eatenAt: string; note: string | null; source: Source },
   e: EstimateResult,
   reason: string,
 ): Promise<MealRow> {
   const t = now();
   const row: MealRow = {
-    id: m.id, user_id: m.userId, eaten_at: m.eatenAt, photo_key: m.photoKey, note: m.note, title: e.title,
+    id: m.id, user_id: m.userId, eaten_at: m.eatenAt, note: m.note, title: e.title,
     calories: e.calories, protein_g: e.protein_g, carbs_g: e.carbs_g, fat_g: e.fat_g, fiber_g: e.fiber_g,
     items_json: JSON.stringify(e.items), confidence: e.confidence, source: m.source, model: e.model, created_at: t, updated_at: t,
   };
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO meals (id, user_id, eaten_at, photo_key, note, title, calories, protein_g, carbs_g, fat_g, fiber_g, items_json, confidence, source, model, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(row.id, row.user_id, row.eaten_at, row.photo_key, row.note, row.title, row.calories, row.protein_g, row.carbs_g,
+      `INSERT INTO meals (id, user_id, eaten_at, note, title, calories, protein_g, carbs_g, fat_g, fiber_g, items_json, confidence, source, model, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(row.id, row.user_id, row.eaten_at, row.note, row.title, row.calories, row.protein_g, row.carbs_g,
       row.fat_g, row.fiber_g, row.items_json, row.confidence, row.source, row.model, row.created_at, row.updated_at),
     logEdit(env, row.id, row.user_id, "create", null, row, reason, m.source),
   ]);
@@ -114,7 +106,6 @@ export async function deleteMeal(env: Env, userId: string, mealId: string, o: { 
     env.DB.prepare("DELETE FROM meals WHERE id = ? AND user_id = ?").bind(mealId, userId),
     logEdit(env, mealId, userId, "delete", before, null, o.reason, o.source),
   ]);
-  if (before.photo_key) await env.PHOTOS.delete(before.photo_key);
   return before;
 }
 

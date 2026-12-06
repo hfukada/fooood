@@ -8,6 +8,7 @@ const r = (n) => Math.round(n ?? 0);
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: "same-origin", ...opts });
+  if (res.status === 401) { location.href = "/auth/login"; return new Promise(() => {}); }
   if (res.status === 204) return null;
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
@@ -77,9 +78,6 @@ function render() {
 
 function mealCard(m) {
   const el = $("mealTpl").content.firstElementChild.cloneNode(true);
-  const thumb = el.querySelector(".thumb");
-  if (m.photo_url) thumb.src = m.photo_url;
-  else { const ph = document.createElement("div"); ph.className = "thumb empty"; ph.textContent = "📝"; thumb.replaceWith(ph); }
   el.querySelector(".meal-title").textContent = m.title || "Meal";
   const time = new Date(m.eaten_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   el.querySelector(".meal-sub").innerHTML =

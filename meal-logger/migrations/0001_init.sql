@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS meals (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   eaten_at TEXT NOT NULL,              -- ISO 8601 UTC
-  photo_key TEXT,                      -- R2 object key
   note TEXT,
   title TEXT,
   calories REAL,

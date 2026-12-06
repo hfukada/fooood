@@ -1,4 +1,4 @@
-// Runs the handler against local D1/R2 (wrangler's platform proxy). No Discord or Claude calls.
+// Runs the handler against local D1 (wrangler's platform proxy). No Discord or Claude calls.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import { handleDiscord } from "../src/discord/handler";
@@ -78,7 +78,7 @@ describe("chat tools", () => {
     const wife = (await resolveUser(env, "222"))!;
     const est = (title: string, calories: number, protein_g: number, carbs_g: number, fat_g: number): EstimateResult =>
       ({ title, calories, protein_g, carbs_g, fat_g, fiber_g: 5, items: [], confidence: "medium", notes: "", eaten_at_local: "", model: "test" });
-    const at = { eatenAt: "2026-12-04T20:00:00.000Z", photoKey: null, note: null, source: "discord" as const };
+    const at = { eatenAt: "2026-12-04T20:00:00.000Z", note: null, source: "discord" as const };
     await insertMeal(env, { ...at, id: "m1", userId: me.id }, est("Burrito", 900, 40, 100, 35), "t");
     await insertMeal(env, { ...at, id: "m2", userId: wife.id }, est("Salad", 400, 20, 30, 20), "t");
 

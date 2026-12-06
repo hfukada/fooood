@@ -4,8 +4,9 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "secrets:push": "wrangler secret bulk .env.prod",
     "typecheck": "tsc -p .",
-    "test": "npm run db:migrate:local && vitest run",
+    "test": "npm run db:migrate:local && vitest run --no-file-parallelism",
     "register-commands": "tsx scripts/register-commands.ts",
     "db:migrate:local": "wrangler d1 migrations apply meal-logger --local",
     "db:migrate": "wrangler d1 migrations apply meal-logger --remote"

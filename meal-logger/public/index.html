@@ -48,7 +48,7 @@
       <label>Protein (g) <input name="protein_goal_g" type="number" inputmode="numeric" min="0" /></label>
       <label>Carbs (g) <input name="carbs_goal_g" type="number" inputmode="numeric" min="0" /></label>
       <label>Fat (g) <input name="fat_goal_g" type="number" inputmode="numeric" min="0" /></label>
-      <p class="muted" id="whoami"></p>
+      <p class="muted"><span id="whoami"></span> <a href="/auth/logout">Sign out</a></p>
       <div class="row">
         <button value="cancel" formnovalidate>Cancel</button>
         <button value="save" class="primary">Save</button>
@@ -59,7 +59,6 @@
   <template id="mealTpl">
     <article class="card meal">
       <button class="meal-head" type="button">
-        <img class="thumb" alt="" loading="lazy" />
         <div class="meal-main">
           <div class="meal-title"></div>
           <div class="meal-sub"></div>

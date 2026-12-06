@@ -50,8 +50,6 @@ input, textarea { font: inherit; width: 100%; padding: 10px; border: 1px solid v
 /* Meals */
 .meal { padding: 0; overflow: hidden; }
 .meal-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px; background: none; border: 0; color: inherit; text-align: left; }
-.thumb { width: 56px; height: 56px; border-radius: 10px; object-fit: cover; background: var(--line); flex: none; }
-.thumb.empty { display: grid; place-items: center; font-size: 1.5rem; }
 .bar span:last-child { text-align: right; white-space: nowrap; }
 .meal-main { flex: 1; min-width: 0; }
 .meal-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

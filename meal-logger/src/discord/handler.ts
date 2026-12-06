@@ -1,7 +1,7 @@
 import type { Env } from "../env";
 import { tz } from "../env";
 import { estimateMeal } from "../estimate";
-import { insertMeal, listMeals, photoKey, toBase64, totals } from "../meals";
+import { insertMeal, listMeals, toBase64, totals } from "../meals";
 import { BOT_LLM, chat } from "./chat";
 import { clearChat } from "./history";
 import { resolveUser } from "./users";
@@ -81,36 +81,25 @@ export async function handleDiscord(request: Request, env: Env, ctx: Pick<Execut
 
 export async function logMeal(env: Env, userId: string, att: Attachment | null, note: string | null): Promise<string> {
   const zone = tz(env);
-  const mealId = crypto.randomUUID();
-  let image: DownloadedImage | null = null;
-  let key: string | null = null;
-  if (att) {
-    image = await downloadImage(att);
-    key = photoKey(userId, mealId, image.mediaType);
-    await env.PHOTOS.put(key, image.bytes, { httpMetadata: { contentType: image.mediaType } });
-  }
-  try {
-    const now = new Date();
-    const est = await estimateMeal(env, {
-      imageBase64: image ? toBase64(image.bytes) : undefined, mediaType: image?.mediaType, note: note ?? undefined,
-      nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`,
-    }, BOT_LLM);
-    const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
-    await insertMeal(env, { id: mealId, userId, eatenAt: eatenAt.toISOString(), photoKey: key, note, source: "discord" }, est, "logged from Discord");
-    const { start, end } = localDayRange(localDate(eatenAt, zone), localDate(eatenAt, zone), zone);
-    const day = totals(await listMeals(env, userId, start, end));
-    const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${Math.round(it.calories)} kcal`).join("\n");
-    return [
-      `**${est.title}**: ${macroLine(est)}`,
-      items,
-      `_${est.confidence} confidence. ${est.notes}_`,
-      `${eatenAt.getTime() === now.getTime() ? "Today" : localDateTime(eatenAt, zone)} total: ${macroLine(day)}`,
-      "Wrong? Use `/ask` to fix it, e.g. `/ask that was a half portion`.",
-    ].filter(Boolean).join("\n");
-  } catch (e) {
-    if (key) await env.PHOTOS.delete(key); // don't leave an orphaned photo
-    throw e;
-  }
+  // The photo is used for the estimate only, not stored.
+  const image: DownloadedImage | null = att ? await downloadImage(att) : null;
+  const now = new Date();
+  const est = await estimateMeal(env, {
+    imageBase64: image ? toBase64(image.bytes) : undefined, mediaType: image?.mediaType, note: note ?? undefined,
+    nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`,
+  }, BOT_LLM);
+  const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
+  await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: eatenAt.toISOString(), note, source: "discord" }, est, "logged from Discord");
+  const { start, end } = localDayRange(localDate(eatenAt, zone), localDate(eatenAt, zone), zone);
+  const day = totals(await listMeals(env, userId, start, end));
+  const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${Math.round(it.calories)} kcal`).join("\n");
+  return [
+    `**${est.title}**: ${macroLine(est)}`,
+    items,
+    `_${est.confidence} confidence. ${est.notes}_`,
+    `${eatenAt.getTime() === now.getTime() ? "Today" : localDateTime(eatenAt, zone)} total: ${macroLine(day)}`,
+    "Wrong? Use `/ask` to fix it, e.g. `/ask that was a half portion`.",
+  ].filter(Boolean).join("\n");
 }
 
 type Macros = { calories: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
