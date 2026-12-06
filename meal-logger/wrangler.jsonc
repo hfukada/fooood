@@ -15,13 +15,10 @@
     // Comma-separated Google emails allowed to sign in. Empty lets nobody in.
     "ALLOWED_EMAILS": "bl00asparagus@gmail.com,shikiyokasei@gmail.com,hiroshi@fukada.us",
     "CLAUDE_MODEL": "claude-opus-5-5",
-    // Discord user id -> Google account email, comma-separated.
-    // Example: "123456789012345678:you@gmail.com,234567890123456789:partner@gmail.com"
-    "DISCORD_USER_MAP": "197157175532060672:bl00asparagus@gmail.com",
     // IANA zone for the Discord bot's "today" and meal times.
     "TIMEZONE": "Asia/Tokyo"
   }
-  // Everything here is deployed and committed: no secrets. Local overrides go in .env.
-  // Secrets live in .env.prod (see .env.prod.example) and are pushed with: npm run secrets:push
+  // Everything here is deployed and committed: no secrets or personal ids. Local overrides go in .env.
+  // Secrets (including DISCORD_USER_MAP) live in .env.prod (see .env.prod.example) and go up with: npm run deploy:all
   // DISCORD_BOT_TOKEN is only needed locally, by scripts/register-commands.ts.
 }

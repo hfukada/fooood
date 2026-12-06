@@ -49,8 +49,8 @@ npm test                            # migrates the local DB, then runs vitest (n
 
 | Where | What | Deployed? |
 |---|---|---|
-| `wrangler.jsonc` `"vars"` | Non-sensitive config: `TIMEZONE`, `GOOGLE_CLIENT_ID`, `ALLOWED_EMAILS`, `CLAUDE_MODEL`, `DISCORD_USER_MAP` | Yes, on every `npm run deploy` (committed, visible in the dashboard) |
-| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID` | Yes, by `npm run deploy:all` or `npm run secrets:push` (stored encrypted; kept across deploys) |
+| `wrangler.jsonc` `"vars"` | Non-sensitive config: `TIMEZONE`, `GOOGLE_CLIENT_ID`, `ALLOWED_EMAILS`, `CLAUDE_MODEL` | Yes, on every `npm run deploy` (committed, visible in the dashboard) |
+| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID`, `DISCORD_USER_MAP` | Yes, by `npm run deploy:all` or `npm run secrets:push` (stored encrypted; kept across deploys) |
 | `.env` (gitignored) | Local overrides: `DEV_USER_EMAIL`, `MOCK_ESTIMATE`, empty `GOOGLE_CLIENT_ID`, optional `ANTHROPIC_API_KEY` | No. Read only by `wrangler dev`, and only when no `.dev.vars` file exists |
 
 - Deploys overwrite `"vars"`, so dashboard edits to them are lost. Change them in `wrangler.jsonc`.
@@ -102,7 +102,7 @@ It uses Discord HTTP **interactions** (no always-on gateway connection). The Wor
 Setup:
 
 1. At https://discord.com/developers/applications create an application. Copy the *Application ID* and *Public Key*; under *Bot* copy the token.
-2. Fill `DISCORD_USER_MAP` in `wrangler.jsonc`. To find your Discord user id, run any command once: the bot replies with it if you're not mapped.
+2. Fill `DISCORD_USER_MAP` in `.env.prod`. To find your Discord user id, run any command once: the bot replies with it if you're not mapped.
 3. Put `DISCORD_PUBLIC_KEY` and `DISCORD_APPLICATION_ID` in `.env.prod`, then `npm run deploy:all` (or just `npm run secrets:push`).
 4. Deploy, then set the *Interactions Endpoint URL* in the Discord portal to `https://<worker>/discord/interactions`. Discord sends a signed ping to check it.
 5. `DISCORD_APPLICATION_ID=... DISCORD_BOT_TOKEN=... npm run register-commands`
