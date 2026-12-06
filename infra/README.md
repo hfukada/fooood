@@ -6,7 +6,7 @@ Terraform owns the long-lived Cloudflare resources; today that's only the D1 dat
 |---|---|---|
 | D1 database `meal-logger` | `npm run deploy` | Terraform install |
 | | `npm run db:migrate` | Cloudflare API token |
-| | `npm run secrets:push` | workers.dev subdomain |
+| | `npm run deploy:all` | workers.dev subdomain |
 | | | Google OAuth client |
 
 Everything here is on Cloudflare's free plan with no payment method.

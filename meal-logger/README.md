@@ -8,7 +8,8 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 - Per-item breakdown (portion, kcal, P/C/F) with a confidence level.
 - "Tell Claude what to fix" on any meal: plain-language corrections ("it was 2 eggs", "half portion") re-run the estimate from the previous estimate and note.
 - Hand edits of the numbers, and delete.
-- Daily summary with progress bars against per-user goals (calories, macros, fiber, calcium, vitamin K), previous/next day navigation, logging to past days.
+- Daily summary with progress bars against per-user goal ranges (calories, macros, fiber, calcium, vitamin K), previous/next day navigation, logging to past days.
+- Settings: weight, height, age, sex, training hours/week and an optional target weight calculate a low/high range per nutrient (`src/goals.ts`: Mifflin-St Jeor, IOC/ACSM sports guidance, US DRIs). Every number stays editable before saving.
 - Trends view: one chart per nutrient over 7/30/90 days with daily bars, a 7-day average and the goal line, plus a table view. Chart.js 4.6.2 is loaded from jsDelivr (with an integrity hash) only when Trends is opened.
 - Installable to the phone home screen (web manifest), light and dark themes.
 - Every change to a meal (web or Discord) is recorded in `meal_edits` with before/after JSON and a reason.
@@ -24,7 +25,7 @@ src/meals.ts         D1 meal helpers, with the meal_edits audit trail
 src/time.ts          Time zone helpers for the bot
 src/discord/         Discord bot: signature check, commands, /ask chat tools, chat history
 scripts/             register-commands.ts (registers the bot's slash commands); backfill-nutrients.ts (one-off, below)
-migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K, new goals)
+migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges)
 public/              Static front end (no build step)
 test/                vitest unit + local D1 integration tests
 ```
@@ -49,7 +50,7 @@ npm test                            # migrates the local DB, then runs vitest (n
 | Where | What | Deployed? |
 |---|---|---|
 | `wrangler.jsonc` `"vars"` | Non-sensitive config: `TIMEZONE`, `GOOGLE_CLIENT_ID`, `ALLOWED_EMAILS`, `CLAUDE_MODEL`, `DISCORD_USER_MAP` | Yes, on every `npm run deploy` (committed, visible in the dashboard) |
-| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID` | Yes, by `npm run secrets:push` (stored encrypted; kept across deploys) |
+| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID` | Yes, by `npm run deploy:all` or `npm run secrets:push` (stored encrypted; kept across deploys) |
 | `.env` (gitignored) | Local overrides: `DEV_USER_EMAIL`, `MOCK_ESTIMATE`, empty `GOOGLE_CLIENT_ID`, optional `ANTHROPIC_API_KEY` | No. Read only by `wrangler dev`, and only when no `.dev.vars` file exists |
 
 - Deploys overwrite `"vars"`, so dashboard edits to them are lost. Change them in `wrangler.jsonc`.
@@ -59,10 +60,16 @@ npm test                            # migrates the local DB, then runs vitest (n
 
 1. `npx wrangler login`
 2. Create the D1 database with Terraform (`../infra/README.md`), then paste `d1_database_id` into `wrangler.jsonc`.
-3. `npm run db:migrate`
-4. In `wrangler.jsonc` set `GOOGLE_CLIENT_ID` and `ALLOWED_EMAILS`.
-5. `npm run deploy`. The URL is `https://meal-logger.<sub>.workers.dev`.
-6. `cp .env.prod.example .env.prod`, fill it in, then `npm run secrets:push`.
+3. In `wrangler.jsonc` set `GOOGLE_CLIENT_ID` and `ALLOWED_EMAILS`.
+4. `cp .env.prod.example .env.prod` and fill it in.
+5. `npm run deploy:all`. The URL is `https://meal-logger.<sub>.workers.dev`.
+
+`deploy:all` is the whole deployment, and is what to run for every later release too:
+
+- `npm run db:migrate`: applies new D1 migrations (asks to confirm when run in a terminal; Cloudflare takes a backup first).
+- `wrangler deploy --secrets-file .env.prod`: bundles and uploads the Worker and `public/`, replaces `"vars"` with those in `wrangler.jsonc`, and uploads the secrets in `.env.prod` with the same version. Secrets are added or updated, never deleted.
+
+`.env.prod` values expand `$VAR`, and real environment variables override file values; escape a literal `$` as `\$`. The single steps still exist: `npm run db:migrate`, `npm run deploy` (no secrets), `npm run secrets:push`.
 
 ## Google sign-in
 
@@ -96,7 +103,7 @@ Setup:
 
 1. At https://discord.com/developers/applications create an application. Copy the *Application ID* and *Public Key*; under *Bot* copy the token.
 2. Fill `DISCORD_USER_MAP` in `wrangler.jsonc`. To find your Discord user id, run any command once: the bot replies with it if you're not mapped.
-3. Put `DISCORD_PUBLIC_KEY` and `DISCORD_APPLICATION_ID` in `.env.prod`, then `npm run secrets:push`.
+3. Put `DISCORD_PUBLIC_KEY` and `DISCORD_APPLICATION_ID` in `.env.prod`, then `npm run deploy:all` (or just `npm run secrets:push`).
 4. Deploy, then set the *Interactions Endpoint URL* in the Discord portal to `https://<worker>/discord/interactions`. Discord sends a signed ping to check it.
 5. `DISCORD_APPLICATION_ID=... DISCORD_BOT_TOKEN=... npm run register-commands`
 6. From the portal's *Installation* page, add the app to your server or to your own account (so it works in DMs too).

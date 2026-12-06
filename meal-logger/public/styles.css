@@ -35,9 +35,14 @@ input, textarea { font: inherit; width: 100%; padding: 10px; border: 1px solid v
 /* Summary */
 .summary .kcal { display: flex; align-items: baseline; gap: 6px; }
 .summary .kcal b { font-size: 2rem; }
-.bars { display: grid; gap: 8px; margin-top: 10px; }
-.bar { display: grid; grid-template-columns: 64px 1fr 92px; align-items: center; gap: 8px; font-size: .9rem; }
-.track { height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; }
+/* One grid for all rows so the tracks line up; each .bar contributes its three cells. */
+.bars { display: grid; grid-template-columns: 64px minmax(60px, 1fr) auto; align-items: center; gap: 8px; margin-top: 10px; font-size: .9rem; }
+.bar { display: contents; }
+.track { position: relative; height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; }
+/* Goal range: shaded behind the fill, with tick marks at the low and high ends drawn over it. */
+.track .band { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--text) 16%, transparent); }
+.track .tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); opacity: .55; z-index: 1; }
+.track .fill { position: relative; }
 .fill { height: 100%; border-radius: 6px; }
 .fill.k { background: var(--k); } .fill.p { background: var(--p); } .fill.c { background: var(--c); } .fill.f { background: var(--f); }
 .fill.fi { background: var(--fi); } .fill.ca { background: var(--ca); } .fill.vk { background: var(--vk); }
@@ -72,7 +77,7 @@ input, textarea { font: inherit; width: 100%; padding: 10px; border: 1px solid v
 .edit label, dialog label { font-size: .85rem; color: var(--muted); display: grid; gap: 4px; }
 .empty-day { text-align: center; color: var(--muted); padding: 20px; }
 
-dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); width: min(92vw, 380px); }
+dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); width: min(94vw, 440px); }
 dialog form { display: grid; gap: 10px; }
 dialog h2 { margin: 0 0 4px; font-size: 1.1rem; }
 dialog button { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: inherit; }
@@ -87,3 +92,14 @@ dialog button { padding: 10px 14px; border-radius: 10px; border: 1px solid var(-
 .chart-box { position: relative; height: 180px; }
 .table-view summary { cursor: pointer; color: var(--muted); }
 .table-wrap { overflow-x: auto; }
+
+/* Settings */
+.profile { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin: 0; }
+.profile legend { font-size: .85rem; color: var(--muted); padding: 0 4px; }
+select { font: inherit; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: inherit; }
+.goal-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.goal-table th { text-align: left; font-weight: 500; color: var(--muted); font-size: .8rem; padding: 2px 4px; }
+.goal-table td { padding: 3px 4px; vertical-align: top; }
+.goal-table td:first-child { width: 42%; }
+.goal-table input { padding: 6px 8px; }
+.goal-table .basis { display: block; font-size: .75rem; color: var(--muted); }

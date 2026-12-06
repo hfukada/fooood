@@ -5,6 +5,7 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "secrets:push": "wrangler secret bulk .env.prod",
+    "deploy:all": "npm run db:migrate && wrangler deploy --secrets-file .env.prod",
     "typecheck": "tsc -p .",
     "test": "npm run db:migrate:local && vitest run --no-file-parallelism",
     "register-commands": "tsx scripts/register-commands.ts",

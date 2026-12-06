@@ -35,3 +35,22 @@ describe("user map", () => {
     expect(m.size).toBe(2);
   });
 });
+
+import { suggestGoals } from "../src/goals";
+describe("goal suggestions", () => {
+  const base = { weight_kg: 63, height_cm: 170, age: 30, sex: "male" as const, training_hours_week: 5, target_weight_kg: null };
+  it("moves calories gently toward a target weight and raises protein when losing", () => {
+    const keep = suggestGoals(base), lose = suggestGoals({ ...base, target_weight_kg: 60 }), gain = suggestGoals({ ...base, target_weight_kg: 66 });
+    expect(keep.goals.calories.min! - lose.goals.calories.min!).toBeGreaterThanOrEqual(300);
+    expect(keep.goals.calories.min! - lose.goals.calories.min!).toBeLessThanOrEqual(400);
+    expect(lose.goals.protein_g).toEqual({ min: 115, max: 140 }); // 1.8-2.2 g/kg
+    expect(gain.goals.calories.min!).toBeGreaterThan(keep.goals.calories.min!);
+    expect(suggestGoals({ ...base, target_weight_kg: 63.5 }).goals).toEqual(keep.goals); // under 1 kg: maintain
+  });
+  it("uses age and sex for calcium and vitamin K, and hours for carbs", () => {
+    expect(suggestGoals({ ...base, sex: "female", age: 55 }).goals.calcium_mg).toEqual({ min: 1200, max: 2000 });
+    expect(suggestGoals({ ...base, sex: "female" }).goals.vitamin_k_mcg).toEqual({ min: 90, max: null });
+    expect(suggestGoals({ ...base, training_hours_week: null }).goals.carbs_g).toEqual({ min: 190, max: 315 }); // 3-5 g/kg
+    expect(suggestGoals({ ...base, training_hours_week: 10 }).goals.carbs_g).toEqual({ min: 380, max: 630 }); // 6-10 g/kg
+  });
+});

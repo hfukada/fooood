@@ -4,6 +4,7 @@ import { authenticate, authRoutes, getOrCreateUser } from "./auth";
 import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
 import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, rowToEstimate, toApi, toBase64, updateMeal, type Editable } from "./meals";
 import { handleDiscord } from "./discord/handler";
+import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
 const app = new Hono<Ctx>();
@@ -27,20 +28,39 @@ app.onError((err, c) => {
   return c.json({ error: err.message || "Server error" }, 500);
 });
 
-app.get("/api/me", (c) => c.json(c.get("user")));
+/** The user as the front end sees it: profile and goals parsed. */
+const userApi = (u: User) => {
+  const { profile_json, goals_json, ...rest } = u;
+  return { ...rest, profile: profile_json ? JSON.parse(profile_json) : null, goals: goals_json ? JSON.parse(goals_json) : {} };
+};
 
-app.put("/api/me/goals", async (c) => {
-  const b = await c.req.json<Record<string, unknown>>();
-  const num = (v: unknown) => (v === null || v === "" || v === undefined ? null : Number(v));
+app.get("/api/me", (c) => c.json(userApi(c.get("user"))));
+
+// Save profile and goal ranges together (the settings dialog).
+app.put("/api/me/settings", async (c) => {
+  const b = await c.req.json<{ profile?: unknown; goals?: unknown }>();
+  let profile: Profile, goals: Goals;
+  try {
+    profile = parseProfile(b.profile);
+    goals = parseGoals(b.goals);
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
   const user = c.get("user");
-  const fields = ["calorie_goal", "protein_goal_g", "carbs_goal_g", "fat_goal_g", "fiber_goal_g", "calcium_goal_mg", "vitamin_k_goal_mcg"] as const;
-  const values = fields.map((k) => num(b[k]));
-  const bad = fields.find((k, i) => values[i] !== null && (!isFinite(values[i]!) || values[i]! < 0));
-  if (bad) return c.json({ error: `Bad value for ${bad}` }, 400);
-  await c.env.DB.prepare(`UPDATE users SET ${fields.map((k) => `${k}=?`).join(", ")} WHERE id=?`)
-    .bind(...values, user.id)
-    .run();
-  return c.json(await c.env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first());
+  await c.env.DB.prepare("UPDATE users SET profile_json = ?, goals_json = ? WHERE id = ?")
+    .bind(JSON.stringify(profile), JSON.stringify(goals), user.id).run();
+  return c.json(userApi((await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first<User>())!));
+});
+
+// Suggested ranges for a profile. Nothing is saved.
+app.post("/api/goals/suggest", async (c) => {
+  try {
+    return c.json(suggestGoals(parseProfile(await c.req.json())));
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
 });
 
 // List meals in [from, to). The browser sends its local day boundaries as UTC ISO strings.

@@ -8,15 +8,20 @@ const r = (n) => Math.round(n ?? 0);
 
 // Tracked nutrients, in display order. color is the CSS variable for the nutrient (see styles.css).
 const METRICS = [
-  { key: "calories", label: "Calories", unit: "kcal", goal: "calorie_goal", color: "--k" },
-  { key: "protein_g", label: "Protein", unit: "g", goal: "protein_goal_g", color: "--p" },
-  { key: "carbs_g", label: "Carbs", unit: "g", goal: "carbs_goal_g", color: "--c" },
-  { key: "fat_g", label: "Fat", unit: "g", goal: "fat_goal_g", color: "--f" },
-  { key: "fiber_g", label: "Fiber", unit: "g", goal: "fiber_goal_g", color: "--fi" },
-  { key: "calcium_mg", label: "Calcium", unit: "mg", goal: "calcium_goal_mg", color: "--ca" },
-  { key: "vitamin_k_mcg", label: "Vitamin K", unit: "µg", goal: "vitamin_k_goal_mcg", color: "--vk" },
+  { key: "calories", label: "Calories", unit: "kcal", color: "--k" },
+  { key: "protein_g", label: "Protein", unit: "g", color: "--p" },
+  { key: "carbs_g", label: "Carbs", unit: "g", color: "--c" },
+  { key: "fat_g", label: "Fat", unit: "g", color: "--f" },
+  { key: "fiber_g", label: "Fiber", unit: "g", color: "--fi" },
+  { key: "calcium_mg", label: "Calcium", unit: "mg", color: "--ca" },
+  { key: "vitamin_k_mcg", label: "Vitamin K", short: "Vit K", unit: "µg", color: "--vk" },
 ];
 const NUMERIC = METRICS.map((x) => x.key);
+/** The user's {min, max} range for a nutrient; either may be null. */
+const rangeOf = (key) => ({ min: null, max: null, ...(state.user?.goals?.[key] ?? {}) });
+const hasRange = ({ min, max }) => min != null || max != null;
+const rangeText = ({ min, max }) => (min != null && max != null ? `${r(min)}–${r(max)}` : min != null ? `≥ ${r(min)}` : max != null ? `≤ ${r(max)}` : "");
+const inRange = (v, { min, max }) => (min == null || v >= min) && (max == null || v <= max);
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: "same-origin", ...opts });
@@ -58,26 +63,28 @@ function renderSummary() {
   const t = Object.fromEntries(METRICS.map(({ key }) => [key, state.meals.reduce((a, m) => a + (m[key] || 0), 0)]));
   // Meals logged before calcium/vitamin K were tracked have no value until backfilled.
   const missingMicros = state.meals.filter((m) => m.calcium_mg == null).length;
-  const u = state.user || {};
-  const bar = (label, cls, val, goal, unit) => {
-    const pct = goal ? Math.min(100, (val / goal) * 100) : 0;
-    const over = goal && val > goal ? " over" : "";
-    return `<div class="bar"><span>${label}</span><div class="track"><div class="fill ${cls}${over}" style="width:${goal ? pct : 0}%"></div></div>
-      <span>${r(val)}${goal ? ` / ${r(goal)}` : ""} ${unit}</span></div>`;
+  const bar = (m) => {
+    const val = t[m.key], g = rangeOf(m.key);
+    if (!hasRange(g)) {
+      return `<div class="bar"><span>${m.short ?? m.label}</span><div class="track"></div><span>${r(val)} ${m.unit}</span></div>`;
+    }
+    // Axis: a bit past the high end (or the low end when there is no high), or the value if it is beyond that.
+    const scale = Math.max(g.max ?? g.min * 1.25, val) || 1;
+    const pct = (x) => `${Math.min(100, (x / scale) * 100)}%`;
+    const bandFrom = g.min ?? 0, bandTo = g.max ?? scale;
+    return `<div class="bar"><span>${m.short ?? m.label}</span><div class="track">
+        <div class="band" style="left:${pct(bandFrom)};width:calc(${pct(bandTo)} - ${pct(bandFrom)})"></div>
+        ${g.min != null ? `<div class="tick" style="left:${pct(g.min)}"></div>` : ""}${g.max != null ? `<div class="tick" style="left:${pct(g.max)}"></div>` : ""}
+        <div class="fill ${m.color.slice(2)}${g.max != null && val > g.max ? " over" : ""}" style="width:${pct(val)}"></div></div>
+      <span>${r(val)} / ${rangeText(g)} ${m.unit}</span></div>`;
   };
-  const left = u.calorie_goal ? `<span class="muted">${r(u.calorie_goal - t.calories) >= 0 ? `${r(u.calorie_goal - t.calories)} left` : `${r(t.calories - u.calorie_goal)} over`}</span>` : "";
+  const kg = rangeOf("calories");
+  const kcalNote = !hasRange(kg) ? "" : kg.min != null && t.calories < kg.min ? `${r(kg.min - t.calories)} to range` : kg.max != null && t.calories > kg.max ? `${r(t.calories - kg.max)} over` : "in range";
+  const anyGoals = METRICS.some((m) => hasRange(rangeOf(m.key)));
   $("summary").innerHTML = `
-    <div class="kcal"><b>${r(t.calories)}</b><span>kcal</span> ${left}</div>
-    <div class="bars">
-      ${u.calorie_goal ? bar("Calories", "k", t.calories, u.calorie_goal, "") : ""}
-      ${bar("Protein", "p", t.protein_g, u.protein_goal_g, "g")}
-      ${bar("Carbs", "c", t.carbs_g, u.carbs_goal_g, "g")}
-      ${bar("Fat", "f", t.fat_g, u.fat_goal_g, "g")}
-      ${bar("Fiber", "fi", t.fiber_g, u.fiber_goal_g, "g")}
-      ${bar("Calcium", "ca", t.calcium_mg, u.calcium_goal_mg, "mg")}
-      ${bar("Vit K", "vk", t.vitamin_k_mcg, u.vitamin_k_goal_mcg, "µg")}
-    </div>
-    <p class="muted" style="margin:8px 0 0;font-size:.85rem">${state.meals.length} meal${state.meals.length === 1 ? "" : "s"}${missingMicros ? ` · calcium/vitamin K missing for ${missingMicros}` : ""}${u.calorie_goal ? "" : ' · <a href="#" id="setGoals">set goals</a>'}</p>`;
+    <div class="kcal"><b>${r(t.calories)}</b><span>kcal</span> ${kcalNote ? `<span class="muted">${kcalNote}</span>` : ""}</div>
+    <div class="bars">${METRICS.map(bar).join("")}</div>
+    <p class="muted" style="margin:8px 0 0;font-size:.85rem">${state.meals.length} meal${state.meals.length === 1 ? "" : "s"}${missingMicros ? ` · calcium/vitamin K missing for ${missingMicros}` : ""}${anyGoals ? "" : ' · <a href="#" id="setGoals">set goals</a>'}</p>`;
   const sg = $("setGoals"); if (sg) sg.onclick = (e) => { e.preventDefault(); openGoals(); };
 }
 
@@ -206,26 +213,52 @@ function resetForm() {
   $("photoPreview").hidden = true; $("photoHint").hidden = false;
 }
 
-// ---------- Goals ----------
+// ---------- Settings: profile and goal ranges ----------
+const PROFILE = ["weight_kg", "height_cm", "age", "sex", "training_hours_week", "target_weight_kg"];
+const jsonPost = (path, body, method = "POST") => api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+function setGoalInputs(goals, basis = {}) {
+  $("goalRows").innerHTML = METRICS.map((m) => {
+    const g = goals[m.key] ?? {};
+    return `<tr><td>${m.label} <span class="muted">(${m.unit})</span>${basis[m.key] ? `<span class="basis">${escapeHtml(basis[m.key])}</span>` : ""}</td>
+      <td><input name="${m.key}_min" type="number" inputmode="numeric" min="0" value="${g.min ?? ""}" /></td>
+      <td><input name="${m.key}_max" type="number" inputmode="numeric" min="0" value="${g.max ?? ""}" /></td></tr>`;
+  }).join("");
+}
+const profileFromForm = () => Object.fromEntries(PROFILE.map((k) => [k, $("goalsForm")[k].value]));
+const setCalc = (msg, err = false) => { $("calcStatus").textContent = msg; $("calcStatus").classList.toggle("error", err); };
+
 function openGoals() {
   const f = $("goalsForm"), u = state.user || {};
-  for (const k of METRICS.map((x) => x.goal)) f[k].value = u[k] ?? "";
+  for (const k of PROFILE) f[k].value = u.profile?.[k] ?? "";
+  setGoalInputs(u.goals ?? {});
+  setCalc("Fill in weight, height, age and sex, then Calculate. You can change any number before saving.");
   $("whoami").textContent = u.email ? `Signed in as ${u.email}` : "";
   $("goalsDialog").showModal();
 }
 $("openGoals").onclick = openGoals;
+$("calcGoals").onclick = async () => {
+  try {
+    const s = await jsonPost("/api/goals/suggest", profileFromForm());
+    setGoalInputs(s.goals, s.basis);
+    setCalc(`Maintenance is about ${s.maintenance_kcal} kcal/day. Adjust any number, then Save.`);
+  } catch (e) { setCalc(e.message, true); }
+};
 $("goalsDialog").addEventListener("close", async () => {
   if ($("goalsDialog").returnValue !== "save") return;
-  const f = $("goalsForm"); const body = {};
-  for (const k of METRICS.map((x) => x.goal)) body[k] = f[k].value;
-  try { state.user = await api("/api/me/goals", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); renderSummary(); renderTrends(); }
-  catch (e) { alert(e.message); }
+  const f = $("goalsForm");
+  const goals = Object.fromEntries(METRICS.map((m) => [m.key, { min: f[`${m.key}_min`].value, max: f[`${m.key}_max`].value }]));
+  try { state.user = await jsonPost("/api/me/settings", { profile: profileFromForm(), goals }, "PUT"); renderSummary(); renderTrends(); }
+  catch (e) { alert(`Settings not saved: ${e.message}`); }
 });
 
 // ---------- Trends ----------
 const CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js";
 const CHART_JS_SRI = "sha384-wFIO1nJgUOP2XDesMi2Xqyej8+jLnzOfBrJbdvz7Pp+UI88xOiL08fKFupi2KqR0";
 const trends = { days: 30, rows: null, charts: [] };
+/** "#rrggbb" plus alpha as rgba(), for canvas fills. */
+const withAlpha = (hex, a) => `rgba(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(",")},${a})`;
+const LOW = "_low"; // label of the hidden lower edge of the range band
 
 function loadChartJs() {
   if (window.Chart) return Promise.resolve();
@@ -280,7 +313,6 @@ function renderTrends() {
   trends.charts = [];
   const css = getComputedStyle(document.documentElement);
   const v = (name) => css.getPropertyValue(name).trim();
-  const u = state.user || {};
   const shown = trends.rows.slice(-trends.days);
   const labels = shown.map((x) => x.date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
   const box = $("charts");
@@ -295,16 +327,16 @@ function renderTrends() {
     }).slice(-trends.days);
     const daily = all.slice(-trends.days);
     const logged = daily.filter((x) => x != null);
-    const goal = u[m.goal] || null;
+    const g = rangeOf(m.key);
     const mean = logged.length ? logged.reduce((a, b) => a + b, 0) / logged.length : null;
-    const hit = goal ? logged.filter((x) => x >= goal).length : 0;
+    const hit = logged.filter((x) => inRange(x, g)).length;
 
     const card = document.createElement("section");
     card.className = "card chart-card";
     card.innerHTML = `<h3>${m.label} <span class="muted">(${m.unit})</span></h3>
       <p class="stat">${mean == null ? "Nothing logged in this range" :
         `Avg ${r(mean)} ${m.unit}/day over ${logged.length} logged day${logged.length === 1 ? "" : "s"}` +
-        (goal ? ` · goal ${r(goal)} · reached on ${hit}` : "")}</p>
+        (hasRange(g) ? ` · range ${rangeText(g)} · in range on ${hit}` : "")}</p>
       <div class="chart-box"><canvas role="img" aria-label="${m.label} per day for the last ${trends.days} days"></canvas></div>`;
     box.append(card);
 
@@ -312,15 +344,26 @@ function renderTrends() {
       { type: "bar", label: "Daily", data: daily, backgroundColor: v(m.color), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: false, maxBarThickness: 24, order: 3 },
       { type: "line", label: "7-day avg", data: avg, borderColor: v("--text"), borderWidth: 2, pointRadius: 0, pointHitRadius: 8, tension: 0.3, spanGaps: true, order: 1 },
     ];
-    if (goal) datasets.push({ type: "line", label: "Goal", data: daily.map(() => goal), borderColor: v("--muted"), borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, order: 2 });
+    if (g.min != null && g.max != null) {
+      // Shaded band: an invisible low line, and the high line filled down to it.
+      datasets.push({ type: "line", label: LOW, data: daily.map(() => g.min), borderWidth: 0, pointRadius: 0, pointHitRadius: 0, order: 4 });
+      datasets.push({ type: "line", label: "Range", data: daily.map(() => g.max), borderWidth: 0, pointRadius: 0, pointHitRadius: 0,
+        fill: "-1", backgroundColor: withAlpha(v("--text"), 0.12), order: 4 });
+    } else if (hasRange(g)) {
+      const at = g.min ?? g.max;
+      datasets.push({ type: "line", label: g.min != null ? "Minimum" : "Maximum", data: daily.map(() => at), borderColor: v("--muted"), borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, order: 2 });
+    }
     trends.charts.push(new Chart(card.querySelector("canvas"), {
       data: { labels, datasets },
       options: {
         responsive: true, maintainAspectRatio: false, animation: false,
         interaction: { mode: "index", intersect: false },
         plugins: {
-          legend: { position: "top", align: "end", labels: { boxWidth: 10, boxHeight: 10, color: v("--muted"), font: { size: 11 }, sort: (a, b) => a.datasetIndex - b.datasetIndex } },
-          tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${r(c.parsed.y)} ${m.unit}` } },
+          legend: { position: "top", align: "end", labels: { boxWidth: 10, boxHeight: 10, color: v("--muted"), font: { size: 11 }, sort: (a, b) => a.datasetIndex - b.datasetIndex, filter: (i) => i.text !== LOW } },
+          tooltip: {
+            filter: (i) => i.dataset.label !== LOW,
+            callbacks: { label: (c) => c.dataset.label === "Range" ? `Range: ${rangeText(g)} ${m.unit}` : `${c.dataset.label}: ${r(c.parsed.y)} ${m.unit}` },
+          },
         },
         scales: {
           x: { grid: { display: false }, ticks: { color: v("--muted"), maxTicksLimit: 7, maxRotation: 0 } },

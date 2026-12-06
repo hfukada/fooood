@@ -16,7 +16,7 @@
     <button id="dayLabel" class="day" title="Jump to today">Today</button>
     <button id="nextDay" class="icon" aria-label="Next day">›</button>
     <button id="toggleView" class="small view-toggle" aria-pressed="false">Trends</button>
-    <button id="openGoals" class="icon gear" aria-label="Daily goals">⚙</button>
+    <button id="openGoals" class="icon gear" aria-label="Settings">⚙</button>
   </header>
 
   <main id="dayView">
@@ -58,14 +58,24 @@
 
   <dialog id="goalsDialog">
     <form method="dialog" id="goalsForm">
-      <h2>Daily goals</h2>
-      <label>Calories <input name="calorie_goal" type="number" inputmode="numeric" min="0" /></label>
-      <label>Protein (g) <input name="protein_goal_g" type="number" inputmode="numeric" min="0" /></label>
-      <label>Carbs (g) <input name="carbs_goal_g" type="number" inputmode="numeric" min="0" /></label>
-      <label>Fat (g) <input name="fat_goal_g" type="number" inputmode="numeric" min="0" /></label>
-      <label>Fiber (g) <input name="fiber_goal_g" type="number" inputmode="numeric" min="0" placeholder="e.g. 30" /></label>
-      <label>Calcium (mg) <input name="calcium_goal_mg" type="number" inputmode="numeric" min="0" placeholder="e.g. 1000" /></label>
-      <label>Vitamin K (µg) <input name="vitamin_k_goal_mcg" type="number" inputmode="numeric" min="0" placeholder="e.g. 120" /></label>
+      <h2>Settings</h2>
+      <fieldset class="profile">
+        <legend>You</legend>
+        <label>Weight (kg) <input name="weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" /></label>
+        <label>Height (cm) <input name="height_cm" type="number" inputmode="decimal" step="0.5" min="100" max="250" /></label>
+        <label>Age <input name="age" type="number" inputmode="numeric" min="13" max="110" /></label>
+        <label>Sex
+          <select name="sex"><option value=""></option><option value="male">Male</option><option value="female">Female</option></select>
+        </label>
+        <label>Training (h/week) <input name="training_hours_week" type="number" inputmode="decimal" step="0.5" min="0" max="60" placeholder="optional" /></label>
+        <label>Target weight (kg) <input name="target_weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" placeholder="optional" /></label>
+      </fieldset>
+      <button type="button" id="calcGoals" class="small">Calculate ranges</button>
+      <p id="calcStatus" class="status" role="status"></p>
+      <table class="goal-table">
+        <thead><tr><th>Daily range</th><th>Low</th><th>High</th></tr></thead>
+        <tbody id="goalRows"></tbody>
+      </table>
       <p class="muted"><span id="whoami"></span> <a href="/auth/logout">Sign out</a></p>
       <div class="row">
         <button value="cancel" formnovalidate>Cancel</button>

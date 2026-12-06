@@ -25,13 +25,10 @@ export interface User {
   id: string;
   email: string;
   name: string | null;
-  calorie_goal: number | null;
-  protein_goal_g: number | null;
-  carbs_goal_g: number | null;
-  fat_goal_g: number | null;
-  fiber_goal_g: number | null;
-  calcium_goal_mg: number | null;
-  vitamin_k_goal_mcg: number | null;
+  /** JSON Profile (src/goals.ts), or null if never set. */
+  profile_json: string | null;
+  /** JSON Goals (src/goals.ts), or null if never set. */
+  goals_json: string | null;
 }
 
 export const model = (env: Env) => env.CLAUDE_MODEL || "claude-opus-5-5";
