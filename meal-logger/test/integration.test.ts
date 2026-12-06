@@ -2,9 +2,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import { handleDiscord } from "../src/discord/handler";
-import { runTool } from "../src/llm/chat";
-import * as db from "../src/db";
+import { runTool } from "../src/discord/chat";
+import { appendChat, loadChat } from "../src/discord/history";
+import { resolveUser } from "../src/discord/users";
 import type { Env } from "../src/env";
+import type { EstimateResult } from "../src/estimate";
+import { getMeal, insertMeal } from "../src/meals";
 import { keypair, sign } from "./helpers";
 
 let proxy: Awaited<ReturnType<typeof getPlatformProxy<Env>>>;
@@ -13,7 +16,7 @@ let priv: CryptoKey;
 const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
 
 beforeAll(async () => {
-  proxy = await getPlatformProxy<Env>({ configPath: "wrangler.toml" });
+  proxy = await getPlatformProxy<Env>({ configPath: "wrangler.jsonc" });
   const kp = await keypair();
   priv = kp.priv;
   env = { ...proxy.env, DISCORD_PUBLIC_KEY: kp.pubHex, DISCORD_APPLICATION_ID: "app", ANTHROPIC_API_KEY: "unused",
@@ -61,21 +64,23 @@ describe("interactions", () => {
   });
 
   it("clears chat with /forget", async () => {
-    const u = (await db.resolveUser(env, "111"))!;
-    await db.appendChat(env, u.id, "hi", "hello");
-    expect((await db.loadChat(env, u.id)).length).toBe(2);
+    const u = (await resolveUser(env, "111"))!;
+    await appendChat(env, u.id, "hi", "hello");
+    expect((await loadChat(env, u.id)).length).toBe(2);
     await call(cmd("111", "forget"));
-    expect((await db.loadChat(env, u.id)).length).toBe(0);
+    expect((await loadChat(env, u.id)).length).toBe(0);
   });
 });
 
 describe("chat tools", () => {
   it("lists, edits and deletes only the caller's meals", async () => {
-    const me = (await db.resolveUser(env, "111"))!;
-    const wife = (await db.resolveUser(env, "222"))!;
-    const base = { photo_key: null, note: null, fiber_g: 5, items_json: "[]", confidence: "medium", source: "discord", model: "test" };
-    await db.insertMeal(env, { ...base, id: "m1", user_id: me.id, eaten_at: "2026-12-04T20:00:00.000Z", title: "Burrito", calories: 900, protein_g: 40, carbs_g: 100, fat_g: 35 }, "t");
-    await db.insertMeal(env, { ...base, id: "m2", user_id: wife.id, eaten_at: "2026-12-04T20:00:00.000Z", title: "Salad", calories: 400, protein_g: 20, carbs_g: 30, fat_g: 20 }, "t");
+    const me = (await resolveUser(env, "111"))!;
+    const wife = (await resolveUser(env, "222"))!;
+    const est = (title: string, calories: number, protein_g: number, carbs_g: number, fat_g: number): EstimateResult =>
+      ({ title, calories, protein_g, carbs_g, fat_g, fiber_g: 5, items: [], confidence: "medium", notes: "", eaten_at_local: "", model: "test" });
+    const at = { eatenAt: "2026-12-04T20:00:00.000Z", photoKey: null, note: null, source: "discord" as const };
+    await insertMeal(env, { ...at, id: "m1", userId: me.id }, est("Burrito", 900, 40, 100, 35), "t");
+    await insertMeal(env, { ...at, id: "m2", userId: wife.id }, est("Salad", 400, 20, 30, 20), "t");
 
     const list: any = await runTool(env, me.id, "list_meals", { from_date: "2026-12-04", to_date: "2026-12-04" });
     expect(list.meals.map((m: any) => m.id)).toEqual(["m1"]);
@@ -87,7 +92,7 @@ describe("chat tools", () => {
 
     const upd: any = await runTool(env, me.id, "update_meal", { meal_id: "m1", reason: "small size", calories: 600, eaten_at_local: "2026-12-04T13:15" });
     expect(upd.calories).toBe(600);
-    const row = (await db.getMeal(env, me.id, "m1"))!;
+    const row = (await getMeal(env, me.id, "m1"))!;
     expect(row.eaten_at).toBe("2026-12-04T21:15:00.000Z");
     expect(row.model).toBe("manual");
     const edits = await env.DB.prepare("SELECT action, reason FROM meal_edits WHERE meal_id = 'm1' ORDER BY id").all();
@@ -95,7 +100,7 @@ describe("chat tools", () => {
 
     await expect(runTool(env, me.id, "delete_meal", { meal_id: "m2", reason: "x" })).rejects.toThrow("No meal");
     await runTool(env, me.id, "delete_meal", { meal_id: "m1", reason: "asked" });
-    expect(await db.getMeal(env, me.id, "m1")).toBeNull();
-    expect(await db.getMeal(env, wife.id, "m2")).not.toBeNull();
+    expect(await getMeal(env, me.id, "m1")).toBeNull();
+    expect(await getMeal(env, wife.id, "m2")).not.toBeNull();
   });
 });

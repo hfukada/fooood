@@ -1,7 +1,14 @@
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import type { Env } from "./env";
+import { model, type Env } from "./env";
+import { client, fallback, type ClientOptions } from "./llm";
+
+export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
+export type ImageType = (typeof IMAGE_TYPES)[number];
+export const isImageType = (t: string | null | undefined): t is ImageType => IMAGE_TYPES.includes(t as ImageType);
+/** Claude's per-image limit. */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 export const MealItem = z.object({
   name: z.string(),
@@ -22,19 +29,29 @@ export const MealEstimate = z.object({
   fiber_g: z.number(),
   confidence: z.enum(["low", "medium", "high"]),
   notes: z.string().describe("One or two sentences on key assumptions (portion size, oil, hidden ingredients)"),
+  eaten_at_local: z.string().describe("Local time 'YYYY-MM-DDTHH:MM' only if the user's note says when it was eaten; otherwise empty string"),
 });
 
+export type MealItem = z.infer<typeof MealItem>;
 export type MealEstimate = z.infer<typeof MealEstimate>;
 export type EstimateResult = MealEstimate & { model: string };
+export type PreviousEstimate = Omit<MealEstimate, "notes" | "eaten_at_local"> & { notes?: string };
 
 export interface EstimateInput {
   imageBase64?: string;
-  mediaType?: "image/jpeg" | "image/png" | "image/webp" | "image/gif";
+  mediaType?: ImageType;
   note?: string;
   /** Existing estimate to revise (used for corrections from the web app or Discord chat). */
-  previous?: Omit<MealEstimate, "notes"> & { notes?: string };
+  previous?: PreviousEstimate;
   /** What the user says is wrong, e.g. "it was a half portion" or "no rice". */
   correction?: string;
+  /** User's local "now", so phrases like "lunch yesterday" resolve into eaten_at_local. */
+  nowLocal?: string;
+}
+
+export interface EstimateOptions extends ClientOptions {
+  /** Defaults to medium. The Discord bot uses low to fit its time budget. */
+  effort?: "low" | "medium" | "high";
 }
 
 const SYSTEM = `You are a nutrition estimator for a personal meal log. Given a photo of a meal and/or a text description, identify each food item, estimate its portion from visual cues (plate size, utensils, packaging), and estimate calories and macronutrients.
@@ -44,15 +61,16 @@ Guidelines:
 - The meal-level calories, protein_g, carbs_g and fat_g must equal the sums over items (fiber_g is meal-level only).
 - Trust the user's text over the photo when they conflict (for example, "I only ate half" or "this is diet soda").
 - When revising a previous estimate, keep everything the user did not dispute and change only what their correction implies.
-- confidence is "high" for packaged foods or clearly identifiable simple meals, "medium" for typical plated meals, "low" when items or portions are hard to see.`;
+- confidence is "high" for packaged foods or clearly identifiable simple meals, "medium" for typical plated meals, "low" when items or portions are hard to see.
+- If something is not food or the image is unusable, return zeros with confidence "low" and say why in notes.
+- eaten_at_local: only when the note says when the meal was eaten and the current local time is given; otherwise an empty string.`;
 
-export async function estimateMeal(env: Env, input: EstimateInput): Promise<EstimateResult> {
+export async function estimateMeal(env: Env, input: EstimateInput, opts: EstimateOptions = {}): Promise<EstimateResult> {
   if (!input.imageBase64 && !input.note && !input.previous) {
     throw new Error("Need a photo, a note, or a previous estimate");
   }
   if (env.MOCK_ESTIMATE === "1") return mockEstimate(input);
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-  const model = env.CLAUDE_MODEL || "claude-opus-5-5";
+  const { effort = "medium", ...clientOpts } = opts;
 
   const content: Anthropic.Beta.BetaContentBlockParam[] = [];
   if (input.imageBase64) {
@@ -62,26 +80,24 @@ export async function estimateMeal(env: Env, input: EstimateInput): Promise<Esti
     });
   }
   const lines: string[] = [];
+  if (input.nowLocal) lines.push(`Current local time: ${input.nowLocal}`);
   if (input.note) lines.push(`User's note about this meal: ${input.note}`);
   if (input.previous) lines.push(`Previous estimate (JSON): ${JSON.stringify(input.previous)}`);
   if (input.correction) lines.push(`User's correction: ${input.correction}`);
-  if (lines.length === 0) lines.push("Estimate the nutrition for the meal in this photo.");
+  if (!input.note && !input.previous) lines.push("Estimate the nutrition for the meal in this photo.");
   content.push({ type: "text", text: lines.join("\n\n") });
 
-  const response = await client.beta.messages.parse({
-    model,
+  const response = await client(env, clientOpts).beta.messages.parse({
+    ...fallback(),
+    model: model(env),
     max_tokens: 16000,
     system: SYSTEM,
-    output_config: { effort: "medium", format: betaZodOutputFormat(MealEstimate) },
-    // If a safety classifier declines, the API retries on a fallback model in the same call.
-    betas: ["server-side-fallback-2026-07-01"],
-    fallbacks: "default",
+    output_config: { effort, format: betaZodOutputFormat(MealEstimate) },
     messages: [{ role: "user", content }],
   });
 
-  if (response.stop_reason === "refusal") {
-    throw new Error("The model declined to estimate this meal");
-  }
+  if (response.stop_reason === "refusal") throw new Error("The model declined to estimate this meal");
+  if (response.stop_reason === "max_tokens") throw new Error("The estimate was cut off. Try again with a shorter note.");
   const parsed = response.parsed_output;
   if (!parsed) throw new Error(`Could not parse estimate (stop_reason: ${response.stop_reason})`);
   return { ...normalize(parsed), model: response.model };
@@ -126,6 +142,7 @@ function mockEstimate(input: EstimateInput): EstimateResult {
       calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 5,
       confidence: "medium",
       notes: "Mock estimate for local testing.",
+      eaten_at_local: "",
     }),
     model: "mock",
   };

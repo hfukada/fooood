@@ -4,7 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*", "/discord/*"] },
   "d1_databases": [
     // Create with: npx wrangler d1 create meal-logger   (then paste the id here)
     { "binding": "DB", "database_name": "meal-logger", "database_id": "REPLACE_WITH_D1_ID", "migrations_dir": "migrations" }
@@ -19,7 +19,14 @@
     "ACCESS_AUD": "",
     // Comma-separated Google emails allowed in (second safety net behind Access).
     "ALLOWED_EMAILS": "",
-    "CLAUDE_MODEL": "claude-opus-5-5"
+    "CLAUDE_MODEL": "claude-opus-5-5",
+    // Discord user id -> Google account email, comma-separated.
+    // Example: "123456789012345678:you@gmail.com,234567890123456789:partner@gmail.com"
+    "DISCORD_USER_MAP": ""
+    // TIMEZONE (Discord bot's "today" and meal times) comes from .env locally; defaults to the machine's zone.
   }
-  // Secret (not in this file): npx wrangler secret put ANTHROPIC_API_KEY
+  // Secrets (not in this file), set with: npx wrangler secret put NAME
+  //   ANTHROPIC_API_KEY
+  //   DISCORD_PUBLIC_KEY, DISCORD_APPLICATION_ID  (Discord developer portal, General Information)
+  // DISCORD_BOT_TOKEN is only needed locally, by scripts/register-commands.ts.
 }

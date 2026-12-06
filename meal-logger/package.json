@@ -5,6 +5,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "typecheck": "tsc -p .",
+    "test": "npm run db:migrate:local && vitest run",
+    "register-commands": "tsx scripts/register-commands.ts",
     "db:migrate:local": "wrangler d1 migrations apply meal-logger --local",
     "db:migrate": "wrangler d1 migrations apply meal-logger --remote"
   },
@@ -16,6 +18,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261203.1",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.171.0"

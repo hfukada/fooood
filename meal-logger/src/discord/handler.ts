@@ -1,11 +1,12 @@
 import type { Env } from "../env";
 import { tz } from "../env";
-import * as db from "../db";
-import { chat, toBase64 } from "../llm/chat";
-import { estimateMeal } from "../llm/estimate";
-import { mealFromEstimate, photoKey } from "../meals";
+import { estimateMeal } from "../estimate";
+import { insertMeal, listMeals, photoKey, toBase64, totals } from "../meals";
+import { BOT_LLM, chat } from "./chat";
+import { clearChat } from "./history";
+import { resolveUser } from "./users";
 import { addDays, localDate, localDateTime, localDayRange, parseLocalDateTime } from "../time";
-import { downloadImage, editOriginal, isImage, truncate } from "./api";
+import { type DownloadedImage, downloadImage, editOriginal, isImage, truncate } from "./api";
 import { verifyDiscordRequest } from "./verify";
 import { type Attachment, type Interaction, InteractionType, invoker, MessageFlags, ResponseType } from "./types";
 
@@ -18,7 +19,7 @@ const deferred = () => json({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE });
  * Discord interactions endpoint. Mount at e.g. /discord/interactions and set
  * that URL as the "Interactions Endpoint URL" in the Discord developer portal.
  */
-export async function handleDiscord(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+export async function handleDiscord(request: Request, env: Env, ctx: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
   if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
   const body = await request.text();
   const ok = await verifyDiscordRequest(env.DISCORD_PUBLIC_KEY, request.headers.get("x-signature-ed25519"), request.headers.get("x-signature-timestamp"), body);
@@ -30,7 +31,7 @@ export async function handleDiscord(request: Request, env: Env, ctx: ExecutionCo
 
   const who = invoker(i);
   if (!who) return reply("Could not tell who sent this.", true);
-  const user = await db.resolveUser(env, who.id);
+  const user = await resolveUser(env, who.id);
   if (!user) {
     return reply(`This Discord account isn't linked to the meal tracker. Your Discord user id is \`${who.id}\`; add it to DISCORD_USER_MAP with your Google email.`, true);
   }
@@ -71,7 +72,7 @@ export async function handleDiscord(request: Request, env: Env, ctx: ExecutionCo
     case "today":
       return reply(await daySummary(env, user.id, String(opt("date") ?? "")));
     case "forget":
-      await db.clearChat(env, user.id);
+      await clearChat(env, user.id);
       return reply("Cleared our conversation. Your meals are untouched.", true);
     default:
       return reply("Unknown command.", true);
@@ -81,11 +82,11 @@ export async function handleDiscord(request: Request, env: Env, ctx: ExecutionCo
 export async function logMeal(env: Env, userId: string, att: Attachment | null, note: string | null): Promise<string> {
   const zone = tz(env);
   const mealId = crypto.randomUUID();
-  let image: { bytes: ArrayBuffer; mediaType: string } | null = null;
+  let image: DownloadedImage | null = null;
   let key: string | null = null;
   if (att) {
     image = await downloadImage(att);
-    key = photoKey(userId, mealId);
+    key = photoKey(userId, mealId, image.mediaType);
     await env.PHOTOS.put(key, image.bytes, { httpMetadata: { contentType: image.mediaType } });
   }
   try {
@@ -93,14 +94,14 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
     const est = await estimateMeal(env, {
       imageBase64: image ? toBase64(image.bytes) : undefined, mediaType: image?.mediaType, note: note ?? undefined,
       nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`,
-    });
+    }, BOT_LLM);
     const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
-    const meal = await db.insertMeal(env, mealFromEstimate(est, { id: mealId, userId, note, eatenAt, photoKey: key }), "logged from Discord");
+    await insertMeal(env, { id: mealId, userId, eatenAt: eatenAt.toISOString(), photoKey: key, note, source: "discord" }, est, "logged from Discord");
     const { start, end } = localDayRange(localDate(eatenAt, zone), localDate(eatenAt, zone), zone);
-    const day = db.totals(await db.listMeals(env, userId, start, end, 200));
+    const day = totals(await listMeals(env, userId, start, end));
     const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${Math.round(it.calories)} kcal`).join("\n");
     return [
-      `**${meal.title}**: ${macroLine(meal)}`,
+      `**${est.title}**: ${macroLine(est)}`,
       items,
       `_${est.confidence} confidence. ${est.notes}_`,
       `${eatenAt.getTime() === now.getTime() ? "Today" : localDateTime(eatenAt, zone)} total: ${macroLine(day)}`,
@@ -112,8 +113,10 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
   }
 }
 
-function macroLine(m: { calories: number; protein_g: number; carbs_g: number; fat_g: number }) {
-  return `${Math.round(m.calories)} kcal · P ${Math.round(m.protein_g)}g · C ${Math.round(m.carbs_g)}g · F ${Math.round(m.fat_g)}g`;
+type Macros = { calories: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
+const r = (n: number | null) => Math.round(n ?? 0);
+function macroLine(m: Macros) {
+  return `${r(m.calories)} kcal · P ${r(m.protein_g)}g · C ${r(m.carbs_g)}g · F ${r(m.fat_g)}g`;
 }
 
 export async function daySummary(env: Env, userId: string, dateArg: string): Promise<string> {
@@ -123,8 +126,8 @@ export async function daySummary(env: Env, userId: string, dateArg: string): Pro
   const date = !arg || arg === "today" ? today : arg === "yesterday" ? addDays(today, -1) : arg;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "Use YYYY-MM-DD, 'today' or 'yesterday'.";
   const { start, end } = localDayRange(date, date, zone);
-  const meals = await db.listMeals(env, userId, start, end, 100);
+  const meals = await listMeals(env, userId, start, end);
   if (!meals.length) return `Nothing logged for ${date === today ? "today" : date}.`;
-  const lines = meals.map((m) => `• ${new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(new Date(m.eaten_at))} **${m.title}**: ${macroLine(m)}`);
-  return [`**${date === today ? "Today" : date}**`, ...lines, `**Total:** ${macroLine(db.totals(meals))}`].join("\n");
+  const lines = meals.map((m) => `• ${new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", minute: "2-digit" }).format(new Date(m.eaten_at))} **${m.title ?? "Meal"}**: ${macroLine(m)}`);
+  return [`**${date === today ? "Today" : date}**`, ...lines, `**Total:** ${macroLine(totals(meals))}`].join("\n");
 }

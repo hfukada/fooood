@@ -1,4 +1,5 @@
 // Outbound calls to Discord: editing the deferred reply and downloading photos.
+import { isImageType, MAX_IMAGE_BYTES, type ImageType } from "../estimate";
 
 const API = "https://discord.com/api/v10";
 const MAX_LEN = 2000;
@@ -16,11 +17,10 @@ export function truncate(s: string): string {
   return s.length <= MAX_LEN ? s : s.slice(0, MAX_LEN - 1) + "…";
 }
 
-// Claude accepts images up to about 5 MB and gains nothing past ~1568 px on the long edge.
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// Claude gains nothing past ~1568 px on the long edge.
 const TARGET_EDGE = 1568;
 
-export interface DownloadedImage { bytes: ArrayBuffer; mediaType: string }
+export interface DownloadedImage { bytes: ArrayBuffer; mediaType: ImageType }
 
 /**
  * Download a photo attachment. Phone photos are often over 5 MB, so first ask
@@ -43,7 +43,8 @@ export async function downloadImage(a: { url: string; proxy_url: string; width?:
     if (!res.ok) continue;
     const bytes = await res.arrayBuffer();
     if (bytes.byteLength > MAX_IMAGE_BYTES) continue;
-    const type = (res.headers.get("content-type") || a.content_type || "image/jpeg").split(";")[0];
+    const type = (res.headers.get("content-type") || a.content_type || "").split(";")[0];
+    if (!isImageType(type)) throw new Error(`Unsupported photo type ${type || "(unknown)"}. Use JPEG, PNG, WebP or GIF.`);
     return { bytes, mediaType: type };
   }
   throw new Error("Could not download that photo, or it is larger than 5 MB.");

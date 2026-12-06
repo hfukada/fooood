@@ -1,11 +1,17 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { Env } from "../env";
+import type { Env } from "./env";
 
-export const client = (env: Env) => new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 1, timeout: 25_000 });
+export interface ClientOptions {
+  /** Milliseconds. */
+  timeout?: number;
+  maxRetries?: number;
+}
+
+export const client = (env: Env, opts: ClientOptions = {}) => new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, ...opts });
 
 /**
- * Opt in to server-side refusal fallbacks: if the model declines a request, the
- * API retries it on a fallback model inside the same call.
+ * Opt in to server-side refusal fallbacks: if a safety classifier declines, the
+ * API retries on a fallback model inside the same call.
  */
 export const fallback = () => ({ betas: ["server-side-fallback-2026-07-01"] as Anthropic.Beta.AnthropicBeta[], fallbacks: "default" as const });
 

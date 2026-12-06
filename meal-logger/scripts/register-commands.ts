@@ -1,5 +1,5 @@
 // Register (or update) the bot's slash commands globally.
-// Usage: DISCORD_APPLICATION_ID=... DISCORD_BOT_TOKEN=... npx tsx scripts/register-commands.ts
+// Usage: DISCORD_APPLICATION_ID=... DISCORD_BOT_TOKEN=... npm run register-commands
 import { COMMANDS } from "../src/discord/commands";
 
 const appId = process.env.DISCORD_APPLICATION_ID;

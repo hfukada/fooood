@@ -1,5 +1,6 @@
+// Meal data access shared by the web API and the Discord bot. Every query is scoped to a user id.
 import type { Env } from "./env";
-import type { EstimateResult } from "./estimate";
+import type { EstimateResult, ImageType, PreviousEstimate } from "./estimate";
 
 export interface MealRow {
   id: string;
@@ -21,6 +22,12 @@ export interface MealRow {
   updated_at: string;
 }
 
+export const EDITABLE = ["title", "note", "eaten_at", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "items_json", "confidence"] as const;
+export type Editable = (typeof EDITABLE)[number];
+export type Source = "web" | "discord";
+
+const now = () => new Date().toISOString();
+
 export function toApi(m: MealRow) {
   const { items_json, photo_key, ...rest } = m;
   return {
@@ -30,33 +37,93 @@ export function toApi(m: MealRow) {
   };
 }
 
+export const photoKey = (userId: string, mealId: string, mediaType: ImageType) =>
+  `photos/${userId}/${mealId}.${mediaType.split("/")[1].replace("jpeg", "jpg")}`;
+
 export async function getMeal(env: Env, userId: string, id: string) {
   return env.DB.prepare("SELECT * FROM meals WHERE id = ? AND user_id = ?").bind(id, userId).first<MealRow>();
 }
 
+/** Meals in [from, to), oldest first. */
+export async function listMeals(env: Env, userId: string, from: string, to: string, limit = 500): Promise<MealRow[]> {
+  const { results } = await env.DB.prepare("SELECT * FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ? ORDER BY eaten_at LIMIT ?")
+    .bind(userId, from, to, limit)
+    .all<MealRow>();
+  return results;
+}
+
 export async function insertMeal(
   env: Env,
-  m: { id: string; userId: string; eatenAt: string; photoKey: string | null; note: string | null; source: string },
+  m: { id: string; userId: string; eatenAt: string; photoKey: string | null; note: string | null; source: Source },
   e: EstimateResult,
-) {
-  await env.DB.prepare(
-    `INSERT INTO meals (id, user_id, eaten_at, photo_key, note, title, calories, protein_g, carbs_g, fat_g, fiber_g, items_json, confidence, source, model)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(m.id, m.userId, m.eatenAt, m.photoKey, m.note, e.title, e.calories, e.protein_g, e.carbs_g, e.fat_g, e.fiber_g, JSON.stringify(e.items), e.confidence, m.source, e.model)
-    .run();
+  reason: string,
+): Promise<MealRow> {
+  const t = now();
+  const row: MealRow = {
+    id: m.id, user_id: m.userId, eaten_at: m.eatenAt, photo_key: m.photoKey, note: m.note, title: e.title,
+    calories: e.calories, protein_g: e.protein_g, carbs_g: e.carbs_g, fat_g: e.fat_g, fiber_g: e.fiber_g,
+    items_json: JSON.stringify(e.items), confidence: e.confidence, source: m.source, model: e.model, created_at: t, updated_at: t,
+  };
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO meals (id, user_id, eaten_at, photo_key, note, title, calories, protein_g, carbs_g, fat_g, fiber_g, items_json, confidence, source, model, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(row.id, row.user_id, row.eaten_at, row.photo_key, row.note, row.title, row.calories, row.protein_g, row.carbs_g,
+      row.fat_g, row.fiber_g, row.items_json, row.confidence, row.source, row.model, row.created_at, row.updated_at),
+    logEdit(env, row.id, row.user_id, "create", null, row, reason, m.source),
+  ]);
+  return row;
 }
 
-export async function applyEstimate(env: Env, id: string, e: EstimateResult) {
-  await env.DB.prepare(
-    `UPDATE meals SET title=?, calories=?, protein_g=?, carbs_g=?, fat_g=?, fiber_g=?, items_json=?, confidence=?, model=?,
-       updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`,
-  )
-    .bind(e.title, e.calories, e.protein_g, e.carbs_g, e.fat_g, e.fiber_g, JSON.stringify(e.items), e.confidence, e.model, id)
-    .run();
+/**
+ * Sets the given fields and records the change in meal_edits.
+ * `model` replaces the row's model when given ("manual" for hand edits, the model id for re-estimates).
+ */
+export async function updateMeal(
+  env: Env, userId: string, mealId: string,
+  changes: Partial<Record<Editable, string | number | null>>,
+  o: { reason: string; source: Source; model?: string },
+): Promise<MealRow | null> {
+  const before = await getMeal(env, userId, mealId);
+  if (!before) return null;
+  const keys = Object.keys(changes).filter((k): k is Editable => (EDITABLE as readonly string[]).includes(k));
+  if (keys.length === 0) return before;
+  const after = { ...before, ...Object.fromEntries(keys.map((k) => [k, changes[k]])), updated_at: now() } as MealRow;
+  if (o.model !== undefined) after.model = o.model;
+  const sets = [...keys.map((k) => `${k} = ?`), "model = ?", "updated_at = ?"].join(", ");
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE meals SET ${sets} WHERE id = ? AND user_id = ?`)
+      .bind(...keys.map((k) => after[k]), after.model, after.updated_at, mealId, userId),
+    logEdit(env, mealId, userId, "update", before, after, o.reason, o.source),
+  ]);
+  return after;
 }
 
-export function rowToEstimate(m: MealRow) {
+/** Replaces a meal's numbers with a new estimate. */
+export function applyEstimate(env: Env, userId: string, mealId: string, e: EstimateResult, o: { reason: string; source: Source }) {
+  return updateMeal(env, userId, mealId, {
+    title: e.title, calories: e.calories, protein_g: e.protein_g, carbs_g: e.carbs_g, fat_g: e.fat_g, fiber_g: e.fiber_g,
+    items_json: JSON.stringify(e.items), confidence: e.confidence,
+  }, { ...o, model: e.model });
+}
+
+export async function deleteMeal(env: Env, userId: string, mealId: string, o: { reason: string; source: Source }): Promise<MealRow | null> {
+  const before = await getMeal(env, userId, mealId);
+  if (!before) return null;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM meals WHERE id = ? AND user_id = ?").bind(mealId, userId),
+    logEdit(env, mealId, userId, "delete", before, null, o.reason, o.source),
+  ]);
+  if (before.photo_key) await env.PHOTOS.delete(before.photo_key);
+  return before;
+}
+
+function logEdit(env: Env, mealId: string, userId: string, action: string, before: unknown, after: unknown, reason: string, source: Source) {
+  return env.DB.prepare("INSERT INTO meal_edits (meal_id, user_id, action, before_json, after_json, reason, source) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .bind(mealId, userId, action, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, reason, source);
+}
+
+export function rowToEstimate(m: MealRow): PreviousEstimate {
   return {
     title: m.title ?? "",
     items: m.items_json ? JSON.parse(m.items_json) : [],
@@ -67,6 +134,13 @@ export function rowToEstimate(m: MealRow) {
     fiber_g: m.fiber_g ?? 0,
     confidence: (m.confidence ?? "medium") as "low" | "medium" | "high",
   };
+}
+
+export function totals(meals: MealRow[]) {
+  return meals.reduce((t, m) => ({
+    calories: t.calories + (m.calories ?? 0), protein_g: t.protein_g + (m.protein_g ?? 0),
+    carbs_g: t.carbs_g + (m.carbs_g ?? 0), fat_g: t.fat_g + (m.fat_g ?? 0), fiber_g: t.fiber_g + (m.fiber_g ?? 0),
+  }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 });
 }
 
 /** Standard base64 for an ArrayBuffer without blowing the call stack on big photos. */

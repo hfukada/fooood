@@ -2,11 +2,17 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { Env } from "../env";
 import { model, tz } from "../env";
-import * as db from "../db";
+import { estimateMeal, type EstimateOptions, type ImageType, isImageType } from "../estimate";
+import { client, fallback, textOf } from "../llm";
+import { applyEstimate, deleteMeal, type Editable, getMeal, insertMeal, listMeals, type MealRow, rowToEstimate, toBase64, totals, updateMeal } from "../meals";
 import { localDate, localDateTime, localDayRange, parseLocalDateTime } from "../time";
-import { client, fallback, textOf } from "./client";
-import { estimateMeal, type Estimate } from "./estimate";
-import { mealFromEstimate } from "../meals";
+import { appendChat, loadChat } from "./history";
+
+/**
+ * Work after Discord's 3-second acknowledgement has about 30 seconds (waitUntil).
+ * Low effort and no retry keep each Claude call inside that; a retry could not finish in time anyway.
+ */
+export const BOT_LLM: EstimateOptions = { effort: "low", timeout: 25_000, maxRetries: 0 };
 
 const SYSTEM = `You are a friendly nutrition assistant inside Discord for a small household meal tracker.
 Users log meals by photo; estimates were made by an AI and are often off. Your job is to answer questions about what they ate and fix the numbers when they tell you something is wrong.
@@ -83,14 +89,14 @@ const MAX_ROUNDS = 6;
 export async function chat(env: Env, userId: string, text: string): Promise<string> {
   const zone = tz(env);
   const nowLocal = localDateTime(new Date(), zone);
-  const history = await db.loadChat(env, userId);
+  const history = await loadChat(env, userId);
   const messages: Anthropic.Beta.BetaMessageParam[] = [
     ...history.map((h) => ({ role: h.role, content: h.content })),
     { role: "user", content: `[${nowLocal}, today is ${localDate(new Date(), zone)}, time zone ${zone}]\n${text}` },
   ];
 
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const res = await client(env).beta.messages.create({
+    const res = await client(env, { timeout: BOT_LLM.timeout, maxRetries: BOT_LLM.maxRetries }).beta.messages.create({
       ...fallback(),
       model: model(env),
       max_tokens: 4000,
@@ -104,7 +110,7 @@ export async function chat(env: Env, userId: string, text: string): Promise<stri
     const calls = res.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
     if (res.stop_reason !== "tool_use" || calls.length === 0) {
       const reply = textOf(res.content) || "(no reply)";
-      await db.appendChat(env, userId, text, reply);
+      await appendChat(env, userId, text, reply);
       return reply;
     }
     const results = await Promise.all(calls.map(async (c): Promise<Anthropic.Beta.BetaToolResultBlockParam> => {
@@ -120,11 +126,12 @@ export async function chat(env: Env, userId: string, text: string): Promise<stri
 }
 
 /** Compact view of a meal for the model. */
-function view(m: db.Meal, zone: string) {
+function view(m: MealRow, zone: string) {
+  const r = (n: number | null) => (n == null ? null : Math.round(n));
   return {
     id: m.id, title: m.title, eaten_at_local: localDateTime(new Date(m.eaten_at), zone),
-    calories: Math.round(m.calories), protein_g: Math.round(m.protein_g), carbs_g: Math.round(m.carbs_g), fat_g: Math.round(m.fat_g),
-    fiber_g: m.fiber_g == null ? null : Math.round(m.fiber_g), confidence: m.confidence, has_photo: !!m.photo_key,
+    calories: r(m.calories), protein_g: r(m.protein_g), carbs_g: r(m.carbs_g), fat_g: r(m.fat_g),
+    fiber_g: r(m.fiber_g), confidence: m.confidence, has_photo: !!m.photo_key,
   };
 }
 
@@ -140,36 +147,35 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
     case "list_meals": {
       if (!isDate(input.from_date) || !isDate(input.to_date)) throw new Error("Dates must be YYYY-MM-DD");
       const { start, end } = localDayRange(input.from_date, input.to_date, zone);
-      const meals = await db.listMeals(env, userId, start, end, 100);
-      const t = db.totals(meals);
+      const meals = await listMeals(env, userId, start, end);
+      const t = totals(meals);
       return { meals: meals.map((m) => view(m, zone)), totals: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v)])) };
     }
     case "get_meal": {
-      const m = await db.getMeal(env, userId, str(input.meal_id, "meal_id"));
+      const m = await getMeal(env, userId, str(input.meal_id, "meal_id"));
       if (!m) throw new Error("No meal with that id");
       return { ...view(m, zone), note: m.note, items: JSON.parse(m.items_json || "[]") };
     }
     case "re_estimate_meal": {
-      const m = await db.getMeal(env, userId, str(input.meal_id, "meal_id"));
+      const m = await getMeal(env, userId, str(input.meal_id, "meal_id"));
       if (!m) throw new Error("No meal with that id");
-      let imageBase64: string | undefined, mediaType: string | undefined;
+      const correction = str(input.correction, "correction");
+      let imageBase64: string | undefined, mediaType: ImageType | undefined;
       if (m.photo_key) {
         const obj = await env.PHOTOS.get(m.photo_key);
-        if (obj) { imageBase64 = toBase64(await obj.arrayBuffer()); mediaType = obj.httpMetadata?.contentType ?? "image/jpeg"; }
+        if (obj) {
+          imageBase64 = toBase64(await obj.arrayBuffer());
+          const type = obj.httpMetadata?.contentType;
+          mediaType = isImageType(type) ? type : "image/jpeg";
+        }
       }
-      const previous: Estimate = {
-        title: m.title, calories: m.calories, protein_g: m.protein_g, carbs_g: m.carbs_g, fat_g: m.fat_g, fiber_g: m.fiber_g ?? 0,
-        items: JSON.parse(m.items_json || "[]"), confidence: (m.confidence as Estimate["confidence"]) ?? "low", notes: "", model: m.model ?? "",
-      };
-      const est = await estimateMeal(env, { imageBase64, mediaType, note: m.note ?? undefined, previous, correction: str(input.correction, "correction") });
-      const after = await db.updateMeal(env, userId, m.id, {
-        title: est.title, calories: est.calories, protein_g: est.protein_g, carbs_g: est.carbs_g, fat_g: est.fat_g,
-        fiber_g: est.fiber_g, items_json: JSON.stringify(est.items), confidence: est.confidence,
-      }, `re-estimate: ${input.correction}`, est.model);
-      return { before: view(m, zone), after: view(after!, zone), assumptions: est.notes };
+      const est = await estimateMeal(env, { imageBase64, mediaType, note: m.note ?? undefined, previous: rowToEstimate(m), correction }, BOT_LLM);
+      const after = await applyEstimate(env, userId, m.id, est, { reason: `re-estimate: ${correction}`, source: "discord" });
+      if (!after) throw new Error("No meal with that id");
+      return { before: view(m, zone), after: view(after, zone), assumptions: est.notes };
     }
     case "update_meal": {
-      const changes: Partial<Record<db.Editable, string | number | null>> = {};
+      const changes: Partial<Record<Editable, string | number | null>> = {};
       for (const k of ["title", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g"] as const) {
         const v = input[k];
         if (v === undefined) continue;
@@ -181,29 +187,28 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
         if (!d) throw new Error("eaten_at_local must be YYYY-MM-DDTHH:MM");
         changes.eaten_at = d.toISOString();
       }
-      const after = await db.updateMeal(env, userId, str(input.meal_id, "meal_id"), changes, str(input.reason, "reason"), "manual");
+      const after = await updateMeal(env, userId, str(input.meal_id, "meal_id"), changes, { reason: str(input.reason, "reason"), source: "discord", model: "manual" });
       if (!after) throw new Error("No meal with that id");
       return view(after, zone);
     }
     case "add_meal": {
-      const est = await estimateMeal(env, { note: str(input.description, "description") });
-      const when = input.eaten_at_local ? parseLocalDateTime(String(input.eaten_at_local), zone) : null;
-      const meal = await db.insertMeal(env, mealFromEstimate(est, { userId, note: String(input.description), eatenAt: when ?? new Date(), photoKey: null }), "added from chat");
+      const description = str(input.description, "description");
+      let when = new Date();
+      if (input.eaten_at_local) {
+        const d = parseLocalDateTime(String(input.eaten_at_local), zone);
+        if (!d) throw new Error("eaten_at_local must be YYYY-MM-DDTHH:MM or empty");
+        when = d;
+      }
+      const est = await estimateMeal(env, { note: description }, BOT_LLM);
+      const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: when.toISOString(), photoKey: null, note: description, source: "discord" }, est, "added from chat");
       return { ...view(meal, zone), assumptions: est.notes };
     }
     case "delete_meal": {
-      const gone = await db.deleteMeal(env, userId, str(input.meal_id, "meal_id"), str(input.reason, "reason"));
+      const gone = await deleteMeal(env, userId, str(input.meal_id, "meal_id"), { reason: str(input.reason, "reason"), source: "discord" });
       if (!gone) throw new Error("No meal with that id");
       return { deleted: view(gone, zone) };
     }
     default:
       throw new Error(`Unknown tool ${name}`);
   }
-}
-
-export function toBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
 }

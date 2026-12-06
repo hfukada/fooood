@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { verifyDiscordRequest } from "../src/discord/verify";
 import { localDate, localDayRange, parseLocalDateTime, tzOffsetMinutes } from "../src/time";
-import { parseUserMap } from "../src/db";
+import { parseUserMap } from "../src/discord/users";
 import { keypair, sign } from "./helpers";
 
 describe("signature", () => {

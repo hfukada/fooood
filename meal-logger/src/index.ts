@@ -1,18 +1,15 @@
 import { Hono } from "hono";
 import type { Env, User } from "./env";
 import { getEmail, getOrCreateUser, isAllowed } from "./auth";
-import { estimateMeal } from "./estimate";
-import { applyEstimate, getMeal, insertMeal, rowToEstimate, toApi, toBase64, type MealRow } from "./meals";
+import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
+import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, photoKey, rowToEstimate, toApi, toBase64, updateMeal, type Editable } from "./meals";
+import { handleDiscord } from "./discord/handler";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
 const app = new Hono<Ctx>();
 
-const MAX_PHOTO_BYTES = 5 * 1024 * 1024; // Claude's per-image limit is 5 MB; the browser resizes before upload.
-const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
-type ImageType = (typeof IMAGE_TYPES)[number];
-
-// Discord bot mount point (see the Discord bot thread). Must bypass Cloudflare Access.
-// app.all("/discord/*", (c) => handleDiscord(c.req.raw, c.env, c.executionCtx));
+// Discord interactions. Discord signs its own requests, so this path needs a Cloudflare Access bypass policy.
+app.post("/discord/interactions", (c) => handleDiscord(c.req.raw, c.env, c.executionCtx));
 
 app.use("/api/*", async (c, next) => {
   const email = await getEmail(c.req.raw, c.env);
@@ -44,12 +41,7 @@ app.get("/api/meals", async (c) => {
   const from = c.req.query("from");
   const to = c.req.query("to");
   if (!from || !to) return c.json({ error: "from and to are required" }, 400);
-  const { results } = await c.env.DB.prepare(
-    "SELECT * FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ? ORDER BY eaten_at",
-  )
-    .bind(c.get("user").id, from, to)
-    .all<MealRow>();
-  return c.json(results.map(toApi));
+  return c.json((await listMeals(c.env, c.get("user").id, from, to)).map(toApi));
 });
 
 // Daily totals for charts/history: groups by local date using the client's UTC offset in minutes.
@@ -81,25 +73,24 @@ app.post("/api/meals", async (c) => {
   let mediaType: ImageType | undefined;
   let bytes: ArrayBuffer | undefined;
   if (photo && typeof photo !== "string" && photo.size > 0) {
-    if (!IMAGE_TYPES.includes(photo.type as ImageType)) return c.json({ error: `Unsupported image type ${photo.type}` }, 400);
-    if (photo.size > MAX_PHOTO_BYTES) return c.json({ error: "Photo is larger than 5 MB" }, 400);
+    if (!isImageType(photo.type)) return c.json({ error: `Unsupported image type ${photo.type}` }, 400);
+    if (photo.size > MAX_IMAGE_BYTES) return c.json({ error: "Photo is larger than 5 MB" }, 400);
     bytes = await photo.arrayBuffer();
     imageBase64 = toBase64(bytes);
-    mediaType = photo.type as ImageType;
+    mediaType = photo.type;
   }
   if (!imageBase64 && !note) return c.json({ error: "Add a photo or a note" }, 400);
 
   const estimate = await estimateMeal(c.env, { imageBase64, mediaType, note: note ?? undefined });
 
   const id = crypto.randomUUID();
-  let photoKey: string | null = null;
+  let key: string | null = null;
   if (bytes && mediaType) {
-    const ext = mediaType.split("/")[1].replace("jpeg", "jpg");
-    photoKey = `photos/${user.id}/${id}.${ext}`;
-    await c.env.PHOTOS.put(photoKey, bytes, { httpMetadata: { contentType: mediaType } });
+    key = photoKey(user.id, id, mediaType);
+    await c.env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: mediaType } });
   }
-  await insertMeal(c.env, { id, userId: user.id, eatenAt, photoKey, note, source: "web" }, estimate);
-  return c.json({ ...toApi((await getMeal(c.env, user.id, id))!), notes: estimate.notes }, 201);
+  const row = await insertMeal(c.env, { id, userId: user.id, eatenAt, photoKey: key, note, source: "web" }, estimate, "logged from web");
+  return c.json({ ...toApi(row), notes: estimate.notes }, 201);
 });
 
 // Ask Claude to revise a meal from a plain-language correction ("half portion", "no rice, add an egg").
@@ -116,7 +107,8 @@ app.post("/api/meals/:id/revise", async (c) => {
     const obj = await c.env.PHOTOS.get(meal.photo_key);
     if (obj) {
       imageBase64 = toBase64(await obj.arrayBuffer());
-      mediaType = (obj.httpMetadata?.contentType as ImageType) ?? "image/jpeg";
+      const type = obj.httpMetadata?.contentType;
+      mediaType = isImageType(type) ? type : "image/jpeg";
     }
   }
   const estimate = await estimateMeal(c.env, {
@@ -126,8 +118,9 @@ app.post("/api/meals/:id/revise", async (c) => {
     previous: rowToEstimate(meal),
     correction: correction.trim(),
   });
-  await applyEstimate(c.env, meal.id, estimate);
-  return c.json({ ...toApi((await getMeal(c.env, user.id, meal.id))!), notes: estimate.notes });
+  const row = await applyEstimate(c.env, user.id, meal.id, estimate, { reason: `revise: ${correction.trim()}`, source: "web" });
+  if (!row) return c.json({ error: "Not found" }, 404);
+  return c.json({ ...toApi(row), notes: estimate.notes });
 });
 
 // Manual edits (any subset of fields). Marks the row model='manual' when numbers change.
@@ -137,23 +130,19 @@ app.patch("/api/meals/:id", async (c) => {
   if (!meal) return c.json({ error: "Not found" }, 404);
   const b = await c.req.json<Record<string, unknown>>();
   const numeric = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g"] as const;
-  const sets: string[] = [];
-  const vals: unknown[] = [];
-  for (const k of numeric) if (k in b) { sets.push(`${k}=?`); vals.push(b[k] === null ? null : Number(b[k])); }
-  for (const k of ["title", "note", "eaten_at"] as const) if (k in b) { sets.push(`${k}=?`); vals.push(b[k]); }
-  if (numeric.some((k) => k in b)) sets.push("model='manual'");
-  if (sets.length === 0) return c.json(toApi(meal));
-  sets.push("updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')");
-  await c.env.DB.prepare(`UPDATE meals SET ${sets.join(", ")} WHERE id=? AND user_id=?`).bind(...vals, meal.id, user.id).run();
-  return c.json(toApi((await getMeal(c.env, user.id, meal.id))!));
+  const changes: Partial<Record<Editable, string | number | null>> = {};
+  for (const k of numeric) if (k in b) changes[k] = b[k] === null ? null : Number(b[k]);
+  for (const k of ["title", "note", "eaten_at"] as const) if (k in b) changes[k] = b[k] as string | null;
+  const numbersChanged = numeric.some((k) => k in b);
+  const row = await updateMeal(c.env, user.id, meal.id, changes, { reason: "edited in web app", source: "web", model: numbersChanged ? "manual" : undefined });
+  if (!row) return c.json({ error: "Not found" }, 404);
+  return c.json(toApi(row));
 });
 
 app.delete("/api/meals/:id", async (c) => {
   const user = c.get("user");
-  const meal = await getMeal(c.env, user.id, c.req.param("id"));
-  if (!meal) return c.json({ error: "Not found" }, 404);
-  if (meal.photo_key) await c.env.PHOTOS.delete(meal.photo_key);
-  await c.env.DB.prepare("DELETE FROM meals WHERE id=? AND user_id=?").bind(meal.id, user.id).run();
+  const gone = await deleteMeal(c.env, user.id, c.req.param("id"), { reason: "deleted in web app", source: "web" });
+  if (!gone) return c.json({ error: "Not found" }, 404);
   return c.body(null, 204);
 });
 
