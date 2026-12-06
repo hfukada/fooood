@@ -109,10 +109,14 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
   return text;
 }
 
-type Macros = { calories: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null };
+type Macros = { calories: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null;
+  fiber_g?: number | null; calcium_mg?: number | null; vitamin_k_mcg?: number | null };
 const r = (n: number | null) => Math.round(n ?? 0);
+/** Items only carry the four macros; meals and totals also show fiber, calcium and vitamin K. */
 function macroLine(m: Macros) {
-  return `${r(m.calories)} kcal · P ${r(m.protein_g)}g · C ${r(m.carbs_g)}g · F ${r(m.fat_g)}g`;
+  const extra = m.fiber_g === undefined ? "" :
+    ` · Fiber ${r(m.fiber_g ?? null)}g · Ca ${m.calcium_mg == null ? "?" : r(m.calcium_mg)}mg · K ${m.vitamin_k_mcg == null ? "?" : r(m.vitamin_k_mcg)}µg`;
+  return `${r(m.calories)} kcal · P ${r(m.protein_g)}g · C ${r(m.carbs_g)}g · F ${r(m.fat_g)}g${extra}`;
 }
 
 export async function daySummary(env: Env, userId: string, dateArg: string): Promise<string> {

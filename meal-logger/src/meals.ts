@@ -13,6 +13,8 @@ export interface MealRow {
   carbs_g: number | null;
   fat_g: number | null;
   fiber_g: number | null;
+  calcium_mg: number | null;
+  vitamin_k_mcg: number | null;
   items_json: string | null;
   confidence: string | null;
   source: string;
@@ -21,7 +23,7 @@ export interface MealRow {
   updated_at: string;
 }
 
-export const EDITABLE = ["title", "note", "eaten_at", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "items_json", "confidence"] as const;
+export const EDITABLE = ["title", "note", "eaten_at", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "calcium_mg", "vitamin_k_mcg", "items_json", "confidence"] as const;
 export type Editable = (typeof EDITABLE)[number];
 export type Source = "web" | "discord";
 
@@ -54,14 +56,15 @@ export async function insertMeal(
   const row: MealRow = {
     id: m.id, user_id: m.userId, eaten_at: m.eatenAt, note: m.note, title: e.title,
     calories: e.calories, protein_g: e.protein_g, carbs_g: e.carbs_g, fat_g: e.fat_g, fiber_g: e.fiber_g,
+    calcium_mg: e.calcium_mg, vitamin_k_mcg: e.vitamin_k_mcg,
     items_json: JSON.stringify(e.items), confidence: e.confidence, source: m.source, model: e.model, created_at: t, updated_at: t,
   };
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO meals (id, user_id, eaten_at, note, title, calories, protein_g, carbs_g, fat_g, fiber_g, items_json, confidence, source, model, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO meals (id, user_id, eaten_at, note, title, calories, protein_g, carbs_g, fat_g, fiber_g, calcium_mg, vitamin_k_mcg, items_json, confidence, source, model, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(row.id, row.user_id, row.eaten_at, row.note, row.title, row.calories, row.protein_g, row.carbs_g,
-      row.fat_g, row.fiber_g, row.items_json, row.confidence, row.source, row.model, row.created_at, row.updated_at),
+      row.fat_g, row.fiber_g, row.calcium_mg, row.vitamin_k_mcg, row.items_json, row.confidence, row.source, row.model, row.created_at, row.updated_at),
     logEdit(env, row.id, row.user_id, "create", null, row, reason, m.source),
   ]);
   return row;
@@ -95,7 +98,7 @@ export async function updateMeal(
 export function applyEstimate(env: Env, userId: string, mealId: string, e: EstimateResult, o: { reason: string; source: Source }) {
   return updateMeal(env, userId, mealId, {
     title: e.title, calories: e.calories, protein_g: e.protein_g, carbs_g: e.carbs_g, fat_g: e.fat_g, fiber_g: e.fiber_g,
-    items_json: JSON.stringify(e.items), confidence: e.confidence,
+    calcium_mg: e.calcium_mg, vitamin_k_mcg: e.vitamin_k_mcg, items_json: JSON.stringify(e.items), confidence: e.confidence,
   }, { ...o, model: e.model });
 }
 
@@ -123,6 +126,8 @@ export function rowToEstimate(m: MealRow): PreviousEstimate {
     carbs_g: m.carbs_g ?? 0,
     fat_g: m.fat_g ?? 0,
     fiber_g: m.fiber_g ?? 0,
+    ...(m.calcium_mg != null && { calcium_mg: m.calcium_mg }),
+    ...(m.vitamin_k_mcg != null && { vitamin_k_mcg: m.vitamin_k_mcg }),
     confidence: (m.confidence ?? "medium") as "low" | "medium" | "high",
   };
 }
@@ -131,7 +136,8 @@ export function totals(meals: MealRow[]) {
   return meals.reduce((t, m) => ({
     calories: t.calories + (m.calories ?? 0), protein_g: t.protein_g + (m.protein_g ?? 0),
     carbs_g: t.carbs_g + (m.carbs_g ?? 0), fat_g: t.fat_g + (m.fat_g ?? 0), fiber_g: t.fiber_g + (m.fiber_g ?? 0),
-  }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 });
+    calcium_mg: t.calcium_mg + (m.calcium_mg ?? 0), vitamin_k_mcg: t.vitamin_k_mcg + (m.vitamin_k_mcg ?? 0),
+  }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0, calcium_mg: 0, vitamin_k_mcg: 0 });
 }
 
 /** Standard base64 for an ArrayBuffer without blowing the call stack on big photos. */

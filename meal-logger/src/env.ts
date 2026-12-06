@@ -29,6 +29,9 @@ export interface User {
   protein_goal_g: number | null;
   carbs_goal_g: number | null;
   fat_goal_g: number | null;
+  fiber_goal_g: number | null;
+  calcium_goal_mg: number | null;
+  vitamin_k_goal_mcg: number | null;
 }
 
 export const model = (env: Env) => env.CLAUDE_MODEL || "claude-opus-5-5";

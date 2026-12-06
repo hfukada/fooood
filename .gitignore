@@ -35,3 +35,7 @@ Thumbs.db
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+
+# Personal meal logs for one-off imports (scripts/import-meals.ts)
+meal-logger/backfill.md
+meal-logger/import/

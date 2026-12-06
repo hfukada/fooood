@@ -6,6 +6,18 @@ function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
 const r = (n) => Math.round(n ?? 0);
 
+// Tracked nutrients, in display order. color is the CSS variable for the nutrient (see styles.css).
+const METRICS = [
+  { key: "calories", label: "Calories", unit: "kcal", goal: "calorie_goal", color: "--k" },
+  { key: "protein_g", label: "Protein", unit: "g", goal: "protein_goal_g", color: "--p" },
+  { key: "carbs_g", label: "Carbs", unit: "g", goal: "carbs_goal_g", color: "--c" },
+  { key: "fat_g", label: "Fat", unit: "g", goal: "fat_goal_g", color: "--f" },
+  { key: "fiber_g", label: "Fiber", unit: "g", goal: "fiber_goal_g", color: "--fi" },
+  { key: "calcium_mg", label: "Calcium", unit: "mg", goal: "calcium_goal_mg", color: "--ca" },
+  { key: "vitamin_k_mcg", label: "Vitamin K", unit: "µg", goal: "vitamin_k_goal_mcg", color: "--vk" },
+];
+const NUMERIC = METRICS.map((x) => x.key);
+
 async function api(path, opts = {}) {
   const res = await fetch(path, { credentials: "same-origin", ...opts });
   if (res.status === 401) { location.href = "/auth/login"; return new Promise(() => {}); }
@@ -25,7 +37,7 @@ function dayLabel(d) {
 }
 $("prevDay").onclick = () => { state.day = addDays(state.day, -1); load(); };
 $("nextDay").onclick = () => { state.day = addDays(state.day, 1); load(); };
-$("dayLabel").onclick = () => { state.day = startOfDay(new Date()); load(); };
+$("dayLabel").onclick = () => { state.day = startOfDay(new Date()); if ($("trends").hidden) load(); else showView("day"); };
 
 async function load() {
   $("dayLabel").textContent = dayLabel(state.day);
@@ -43,10 +55,9 @@ async function load() {
 
 // ---------- Summary ----------
 function renderSummary() {
-  const t = state.meals.reduce((a, m) => ({
-    calories: a.calories + (m.calories || 0), protein_g: a.protein_g + (m.protein_g || 0),
-    carbs_g: a.carbs_g + (m.carbs_g || 0), fat_g: a.fat_g + (m.fat_g || 0), fiber_g: a.fiber_g + (m.fiber_g || 0),
-  }), { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 });
+  const t = Object.fromEntries(METRICS.map(({ key }) => [key, state.meals.reduce((a, m) => a + (m[key] || 0), 0)]));
+  // Meals logged before calcium/vitamin K were tracked have no value until backfilled.
+  const missingMicros = state.meals.filter((m) => m.calcium_mg == null).length;
   const u = state.user || {};
   const bar = (label, cls, val, goal, unit) => {
     const pct = goal ? Math.min(100, (val / goal) * 100) : 0;
@@ -62,8 +73,11 @@ function renderSummary() {
       ${bar("Protein", "p", t.protein_g, u.protein_goal_g, "g")}
       ${bar("Carbs", "c", t.carbs_g, u.carbs_goal_g, "g")}
       ${bar("Fat", "f", t.fat_g, u.fat_goal_g, "g")}
+      ${bar("Fiber", "fi", t.fiber_g, u.fiber_goal_g, "g")}
+      ${bar("Calcium", "ca", t.calcium_mg, u.calcium_goal_mg, "mg")}
+      ${bar("Vit K", "vk", t.vitamin_k_mcg, u.vitamin_k_goal_mcg, "µg")}
     </div>
-    <p class="muted" style="margin:8px 0 0;font-size:.85rem">${state.meals.length} meal${state.meals.length === 1 ? "" : "s"} · fiber ${r(t.fiber_g)} g${u.calorie_goal ? "" : ' · <a href="#" id="setGoals">set goals</a>'}</p>`;
+    <p class="muted" style="margin:8px 0 0;font-size:.85rem">${state.meals.length} meal${state.meals.length === 1 ? "" : "s"}${missingMicros ? ` · calcium/vitamin K missing for ${missingMicros}` : ""}${u.calorie_goal ? "" : ' · <a href="#" id="setGoals">set goals</a>'}</p>`;
   const sg = $("setGoals"); if (sg) sg.onclick = (e) => { e.preventDefault(); openGoals(); };
 }
 
@@ -81,7 +95,7 @@ function mealCard(m) {
   el.querySelector(".meal-title").textContent = m.title || "Meal";
   const time = new Date(m.eaten_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   el.querySelector(".meal-sub").innerHTML =
-    `${time} · P ${r(m.protein_g)} · C ${r(m.carbs_g)} · F ${r(m.fat_g)}` +
+    `${time} · P ${r(m.protein_g)} · C ${r(m.carbs_g)} · F ${r(m.fat_g)}${m.calcium_mg == null ? "" : ` · Ca ${r(m.calcium_mg)}mg`}` +
     (m.model === "manual" ? `<span class="badge">edited</span>` : m.confidence ? `<span class="badge">${m.confidence}</span>` : "") +
     (m.source === "discord" ? `<span class="badge">discord</span>` : "");
   el.querySelector(".meal-kcal").textContent = `${r(m.calories)} kcal`;
@@ -113,11 +127,11 @@ function mealCard(m) {
   };
 
   const edit = el.querySelector(".edit");
-  for (const k of ["title", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g"]) edit[k].value = m[k] ?? "";
+  for (const k of ["title", ...NUMERIC]) edit[k].value = m[k] ?? "";
   edit.onsubmit = async (e) => {
     e.preventDefault();
     const payload = { title: edit.title.value };
-    for (const k of ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g"]) if (String(m[k] ?? "") !== edit[k].value) payload[k] = edit[k].value === "" ? null : Number(edit[k].value);
+    for (const k of NUMERIC) if (String(m[k] ?? "") !== edit[k].value) payload[k] = edit[k].value === "" ? null : Number(edit[k].value);
     try { replaceMeal(await api(`/api/meals/${m.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }), true, "Saved."); }
     catch (err) { setStatus(err.message, true); }
   };
@@ -195,7 +209,7 @@ function resetForm() {
 // ---------- Goals ----------
 function openGoals() {
   const f = $("goalsForm"), u = state.user || {};
-  for (const k of ["calorie_goal", "protein_goal_g", "carbs_goal_g", "fat_goal_g"]) f[k].value = u[k] ?? "";
+  for (const k of METRICS.map((x) => x.goal)) f[k].value = u[k] ?? "";
   $("whoami").textContent = u.email ? `Signed in as ${u.email}` : "";
   $("goalsDialog").showModal();
 }
@@ -203,15 +217,130 @@ $("openGoals").onclick = openGoals;
 $("goalsDialog").addEventListener("close", async () => {
   if ($("goalsDialog").returnValue !== "save") return;
   const f = $("goalsForm"); const body = {};
-  for (const k of ["calorie_goal", "protein_goal_g", "carbs_goal_g", "fat_goal_g"]) body[k] = f[k].value;
-  try { state.user = await api("/api/me/goals", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); renderSummary(); }
+  for (const k of METRICS.map((x) => x.goal)) body[k] = f[k].value;
+  try { state.user = await api("/api/me/goals", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); renderSummary(); renderTrends(); }
   catch (e) { alert(e.message); }
 });
+
+// ---------- Trends ----------
+const CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js";
+const CHART_JS_SRI = "sha384-wFIO1nJgUOP2XDesMi2Xqyej8+jLnzOfBrJbdvz7Pp+UI88xOiL08fKFupi2KqR0";
+const trends = { days: 30, rows: null, charts: [] };
+
+function loadChartJs() {
+  if (window.Chart) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const el = Object.assign(document.createElement("script"), { src: CHART_JS, integrity: CHART_JS_SRI, crossOrigin: "anonymous" });
+    el.onload = resolve;
+    el.onerror = () => reject(new Error("Could not load the chart library (cdn.jsdelivr.net)."));
+    document.head.append(el);
+  });
+}
+
+function showView(view) {
+  const isTrends = view === "trends";
+  $("dayView").hidden = isTrends; $("trends").hidden = !isTrends;
+  $("prevDay").hidden = isTrends; $("nextDay").hidden = isTrends;
+  $("toggleView").textContent = isTrends ? "Day" : "Trends";
+  $("toggleView").setAttribute("aria-pressed", String(isTrends));
+  history.replaceState(null, "", isTrends ? "#trends" : location.pathname);
+  if (isTrends) loadTrends(); else load();
+}
+$("toggleView").onclick = () => showView($("trends").hidden ? "trends" : "day");
+for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); loadTrends(); };
+
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+async function loadTrends() {
+  $("dayLabel").textContent = `Last ${trends.days} days`;
+  for (const b of document.querySelectorAll(".ranges button")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === trends.days));
+  const end = addDays(startOfDay(new Date()), 1);
+  // 6 extra days so the 7-day average is complete from the first day shown.
+  const from = addDays(end, -trends.days - 6);
+  $("trendStatus").textContent = "Loading…"; $("trendStatus").classList.remove("error");
+  try {
+    // The server groups by local date with today's UTC offset; across a DST change a meal near midnight can land on the next day.
+    const [rows] = await Promise.all([
+      api(`/api/summary?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(end.toISOString())}&tz_offset_min=${-new Date().getTimezoneOffset()}`),
+      loadChartJs(),
+    ]);
+    const byDay = new Map(rows.map((x) => [x.day, x]));
+    trends.rows = [];
+    for (let d = from; d < end; d = addDays(d, 1)) trends.rows.push({ day: ymd(d), date: new Date(d), ...(byDay.get(ymd(d)) ?? {}) });
+    $("trendStatus").textContent = "";
+    renderTrends();
+  } catch (e) {
+    $("trendStatus").textContent = e.message; $("trendStatus").classList.add("error");
+  }
+}
+
+function renderTrends() {
+  if (!trends.rows) return;
+  for (const c of trends.charts) c.destroy();
+  trends.charts = [];
+  const css = getComputedStyle(document.documentElement);
+  const v = (name) => css.getPropertyValue(name).trim();
+  const u = state.user || {};
+  const shown = trends.rows.slice(-trends.days);
+  const labels = shown.map((x) => x.date.toLocaleDateString(undefined, { month: "short", day: "numeric" }));
+  const box = $("charts");
+  box.innerHTML = "";
+
+  for (const m of METRICS) {
+    // Value per day, null when nothing (or no value for this nutrient) was logged that day.
+    const all = trends.rows.map((x) => (x[m.key] == null ? null : x[m.key]));
+    const avg = all.map((_, i) => {
+      const win = all.slice(Math.max(0, i - 6), i + 1).filter((x) => x != null);
+      return win.length ? win.reduce((a, b) => a + b, 0) / win.length : null;
+    }).slice(-trends.days);
+    const daily = all.slice(-trends.days);
+    const logged = daily.filter((x) => x != null);
+    const goal = u[m.goal] || null;
+    const mean = logged.length ? logged.reduce((a, b) => a + b, 0) / logged.length : null;
+    const hit = goal ? logged.filter((x) => x >= goal).length : 0;
+
+    const card = document.createElement("section");
+    card.className = "card chart-card";
+    card.innerHTML = `<h3>${m.label} <span class="muted">(${m.unit})</span></h3>
+      <p class="stat">${mean == null ? "Nothing logged in this range" :
+        `Avg ${r(mean)} ${m.unit}/day over ${logged.length} logged day${logged.length === 1 ? "" : "s"}` +
+        (goal ? ` · goal ${r(goal)} · reached on ${hit}` : "")}</p>
+      <div class="chart-box"><canvas role="img" aria-label="${m.label} per day for the last ${trends.days} days"></canvas></div>`;
+    box.append(card);
+
+    const datasets = [
+      { type: "bar", label: "Daily", data: daily, backgroundColor: v(m.color), borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: false, maxBarThickness: 24, order: 3 },
+      { type: "line", label: "7-day avg", data: avg, borderColor: v("--text"), borderWidth: 2, pointRadius: 0, pointHitRadius: 8, tension: 0.3, spanGaps: true, order: 1 },
+    ];
+    if (goal) datasets.push({ type: "line", label: "Goal", data: daily.map(() => goal), borderColor: v("--muted"), borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, order: 2 });
+    trends.charts.push(new Chart(card.querySelector("canvas"), {
+      data: { labels, datasets },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: { position: "top", align: "end", labels: { boxWidth: 10, boxHeight: 10, color: v("--muted"), font: { size: 11 }, sort: (a, b) => a.datasetIndex - b.datasetIndex } },
+          tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${r(c.parsed.y)} ${m.unit}` } },
+        },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: v("--muted"), maxTicksLimit: 7, maxRotation: 0 } },
+          y: { beginAtZero: true, grid: { color: v("--line") }, border: { display: false }, ticks: { color: v("--muted"), maxTicksLimit: 5 } },
+        },
+      },
+    }));
+  }
+
+  const cell = (x, k) => (x[k] == null ? "–" : r(x[k]));
+  $("trendTable").innerHTML = `<thead><tr><th>Day</th>${METRICS.map((m) => `<th>${m.label}<small>${m.unit}</small></th>`).join("")}</tr></thead>
+    <tbody>${[...shown].reverse().map((x) => `<tr><td>${x.day}</td>${METRICS.map((m) => `<td>${cell(x, m.key)}</td>`).join("")}</tr>`).join("")}</tbody>`;
+}
+// Chart colors come from CSS variables, so redraw when the system theme flips.
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderTrends);
 
 function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 (async () => {
   try { state.user = await api("/api/me"); }
   catch (e) { $("summary").innerHTML = `<p class="status error">${escapeHtml(e.message)}</p>`; return; }
-  load();
+  if (location.hash === "#trends") showView("trends"); else load();
 })();

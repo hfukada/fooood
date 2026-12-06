@@ -1,6 +1,6 @@
 # Meal Log
 
-Snap a photo of a meal (optionally add a note) and Claude estimates calories, protein, carbs, fat and fiber. No manual entry. Runs on Cloudflare Workers with D1 (data) and "Sign in with Google", all on the free plan with no payment method. Each Google account gets its own meals and goals. The same Worker also serves a Discord bot for logging and chatting about meals.
+Snap a photo of a meal (optionally add a note) and Claude estimates calories, protein, carbs, fat, fiber, calcium and vitamin K. No manual entry. Runs on Cloudflare Workers with D1 (data) and "Sign in with Google", all on the free plan with no payment method. Each Google account gets its own meals and goals. The same Worker also serves a Discord bot for logging and chatting about meals.
 
 ## What's in v1
 
@@ -8,7 +8,8 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 - Per-item breakdown (portion, kcal, P/C/F) with a confidence level.
 - "Tell Claude what to fix" on any meal: plain-language corrections ("it was 2 eggs", "half portion") re-run the estimate from the previous estimate and note.
 - Hand edits of the numbers, and delete.
-- Daily summary with progress bars against per-user goals, previous/next day navigation, logging to past days.
+- Daily summary with progress bars against per-user goals (calories, macros, fiber, calcium, vitamin K), previous/next day navigation, logging to past days.
+- Trends view: one chart per nutrient over 7/30/90 days with daily bars, a 7-day average and the goal line, plus a table view. Chart.js 4.6.2 is loaded from jsDelivr (with an integrity hash) only when Trends is opened.
 - Installable to the phone home screen (web manifest), light and dark themes.
 - Every change to a meal (web or Discord) is recorded in `meal_edits` with before/after JSON and a reason.
 
@@ -22,8 +23,8 @@ src/llm.ts           Anthropic client and refusal-fallback settings
 src/meals.ts         D1 meal helpers, with the meal_edits audit trail
 src/time.ts          Time zone helpers for the bot
 src/discord/         Discord bot: signature check, commands, /ask chat tools, chat history
-scripts/             register-commands.ts (registers the bot's slash commands)
-migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits)
+scripts/             register-commands.ts (registers the bot's slash commands); backfill-nutrients.ts (one-off, below)
+migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K, new goals)
 public/              Static front end (no build step)
 test/                vitest unit + local D1 integration tests
 ```
@@ -106,6 +107,25 @@ Known limits:
 - **Time budget.** Work after the acknowledgement has about 30 seconds. Bot calls use low effort, a 25 s timeout and no retry. If replies get cut off, move the work to a Cloudflare Queue.
 - **Photos.** The bot asks Discord's media proxy for a JPEG resized to 1568 px and falls back to the original. Only JPEG, PNG, WebP and GIF are accepted, up to 5 MB. Only the first photo in a message is used.
 - **Time zone** comes from `TIMEZONE` in `wrangler.jsonc`; if empty, the machine's zone (UTC on Cloudflare).
+
+## Backfilling calcium and vitamin K
+
+Meals logged before migration 0003 have no calcium or vitamin K; they show as gaps in Trends. To estimate them once from each meal's saved items and note (one low-effort Claude call per meal, other numbers untouched, each change recorded in `meal_edits`):
+
+```sh
+npm run db:migrate                       # adds the columns in production
+npm run backfill:nutrients -- --remote   # reads ANTHROPIC_API_KEY from .env.prod
+```
+
+Without `--remote` it runs against local D1. Re-running only touches meals still missing calcium.
+
+## Importing meals from another log
+
+`scripts/import-meals.ts` imports a JSON file of meals (see `import/`, gitignored) for one user. Given numbers are kept; null item fat, calcium or vitamin K are estimated by Claude. Re-running skips meals already imported.
+
+```sh
+npm run import:meals -- import/<file>.json --email you@example.com --remote
+```
 
 ## Model and cost
 

@@ -24,7 +24,7 @@ Rules:
 - Additions and removals belong to the meal being discussed. Use add_meal only when the user says it is a separate meal.
 - If it is unclear which meal they mean, list candidates and ask; do not guess when several meals fit.
 - Only delete a meal when the user clearly asks to.
-- After a change, list the meal's items with portion and macros, then the meal totals.
+- After a change, list the meal's items with portion and macros, then the meal totals including fiber, calcium (mg) and vitamin K (µg).
 - Keep replies short: Discord messages are capped at 2000 characters. Use plain text and simple bullet lists. Round calories to whole numbers and grams to whole grams.`;
 
 const TOOLS: Anthropic.Beta.BetaTool[] = [
@@ -63,6 +63,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
         title: { type: "string" },
         eaten_at_local: { type: "string", description: "Local time YYYY-MM-DDTHH:MM" },
         calories: { type: "number" }, protein_g: { type: "number" }, carbs_g: { type: "number" }, fat_g: { type: "number" }, fiber_g: { type: "number" },
+        calcium_mg: { type: "number" }, vitamin_k_mcg: { type: "number" },
       },
     },
   },
@@ -133,7 +134,7 @@ function view(m: MealRow, zone: string) {
   return {
     id: m.id, title: m.title, eaten_at_local: localDateTime(new Date(m.eaten_at), zone),
     calories: r(m.calories), protein_g: r(m.protein_g), carbs_g: r(m.carbs_g), fat_g: r(m.fat_g),
-    fiber_g: r(m.fiber_g), confidence: m.confidence,
+    fiber_g: r(m.fiber_g), calcium_mg: r(m.calcium_mg), vitamin_k_mcg: r(m.vitamin_k_mcg), confidence: m.confidence,
   };
 }
 
@@ -169,7 +170,7 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
     }
     case "update_meal": {
       const changes: Partial<Record<Editable, string | number | null>> = {};
-      for (const k of ["title", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g"] as const) {
+      for (const k of ["title", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "calcium_mg", "vitamin_k_mcg"] as const) {
         const v = input[k];
         if (v === undefined) continue;
         if (k === "title" ? typeof v !== "string" : typeof v !== "number" || !isFinite(v) || v < 0) throw new Error(`Bad value for ${k}`);

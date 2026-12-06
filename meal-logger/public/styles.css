@@ -1,13 +1,15 @@
 :root {
   --bg: #f8fafc; --card: #fff; --text: #0f172a; --muted: #64748b; --line: #e2e8f0;
   --accent: #0f766e; --accent-ink: #fff; --danger: #b91c1c;
-  --p: #2563eb; --c: #d97706; --f: #9333ea; --k: #0f766e;
+  /* Nutrient colors: validated categorical order (calories, protein, carbs, fat, fiber, calcium, vitamin K). */
+  --k: #257de0; --p: #f47230; --c: #00b894; --f: #f2a600; --fi: #ee7fac; --ca: #008a17; --vk: #6a4ce2;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #0b1220; --card: #111a2b; --text: #e2e8f0; --muted: #94a3b8; --line: #1e293b;
-          --accent: #14b8a6; --accent-ink: #042f2e; --p: #60a5fa; --c: #fbbf24; --f: #c084fc; --k: #2dd4bf; }
+          --accent: #14b8a6; --accent-ink: #042f2e; 
+          --k: #338ced; --p: #e76624; --c: #00a888; --f: #d28e05; --fi: #e24d8b; --ca: #0aac23; --vk: #9887ef; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); padding-bottom: env(safe-area-inset-bottom); }
@@ -38,6 +40,7 @@ input, textarea { font: inherit; width: 100%; padding: 10px; border: 1px solid v
 .track { height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; }
 .fill { height: 100%; border-radius: 6px; }
 .fill.k { background: var(--k); } .fill.p { background: var(--p); } .fill.c { background: var(--c); } .fill.f { background: var(--f); }
+.fill.fi { background: var(--fi); } .fill.ca { background: var(--ca); } .fill.vk { background: var(--vk); }
 .fill.over { opacity: .65; }
 
 /* Log form */
@@ -73,3 +76,14 @@ dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--c
 dialog form { display: grid; gap: 10px; }
 dialog h2 { margin: 0 0 4px; font-size: 1.1rem; }
 dialog button { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: inherit; }
+
+/* Trends */
+.view-toggle { margin-left: 4px; }
+.view-toggle[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.ranges { display: flex; gap: 8px; margin-top: 4px; }
+.ranges button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.chart-card h3 { margin: 0; font-size: 1rem; }
+.chart-card .stat { font-size: .85rem; color: var(--muted); margin: 2px 0 8px; }
+.chart-box { position: relative; height: 180px; }
+.table-view summary { cursor: pointer; color: var(--muted); }
+.table-wrap { overflow-x: auto; }

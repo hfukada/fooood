@@ -92,7 +92,7 @@ describe("chat tools", () => {
     const me = (await resolveUser(env, "111"))!;
     const wife = (await resolveUser(env, "222"))!;
     const est = (title: string, calories: number, protein_g: number, carbs_g: number, fat_g: number): EstimateResult =>
-      ({ title, calories, protein_g, carbs_g, fat_g, fiber_g: 5, items: [], confidence: "medium", notes: "", eaten_at_local: "", model: "test" });
+      ({ title, calories, protein_g, carbs_g, fat_g, fiber_g: 5, calcium_mg: 100, vitamin_k_mcg: 10, items: [], confidence: "medium", notes: "", eaten_at_local: "", model: "test" });
     const at = { eatenAt: "2026-12-04T20:00:00.000Z", note: null, source: "discord" as const };
     await insertMeal(env, { ...at, id: "m1", userId: me.id }, est("Burrito", 900, 40, 100, 35), "t");
     await insertMeal(env, { ...at, id: "m2", userId: wife.id }, est("Salad", 400, 20, 30, 20), "t");

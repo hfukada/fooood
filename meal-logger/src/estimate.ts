@@ -27,6 +27,8 @@ export const MealEstimate = z.object({
   carbs_g: z.number(),
   fat_g: z.number(),
   fiber_g: z.number(),
+  calcium_mg: z.number().describe("Total calcium for the meal in mg"),
+  vitamin_k_mcg: z.number().describe("Total vitamin K (K1 + K2) for the meal in micrograms"),
   confidence: z.enum(["low", "medium", "high"]),
   notes: z.string().describe("One or two sentences on key assumptions (portion size, oil, hidden ingredients)"),
   eaten_at_local: z.string().describe("Local time 'YYYY-MM-DDTHH:MM' only if the user's note says when it was eaten; otherwise empty string"),
@@ -35,7 +37,9 @@ export const MealEstimate = z.object({
 export type MealItem = z.infer<typeof MealItem>;
 export type MealEstimate = z.infer<typeof MealEstimate>;
 export type EstimateResult = MealEstimate & { model: string };
-export type PreviousEstimate = Omit<MealEstimate, "notes" | "eaten_at_local"> & { notes?: string };
+/** Nutrients added after launch are optional: older meals may not have them yet. */
+export type PreviousEstimate = Omit<MealEstimate, "notes" | "eaten_at_local" | "calcium_mg" | "vitamin_k_mcg"> &
+  { notes?: string; calcium_mg?: number; vitamin_k_mcg?: number };
 
 export interface EstimateInput {
   imageBase64?: string;
@@ -54,11 +58,12 @@ export interface EstimateOptions extends ClientOptions {
   effort?: "low" | "medium" | "high";
 }
 
-const SYSTEM = `You are a nutrition estimator for a personal meal log. Given a photo of a meal and/or a text description, identify each food item, estimate its portion from visual cues (plate size, utensils, packaging), and estimate calories and macronutrients.
+const SYSTEM = `You are a nutrition estimator for a personal meal log. Given a photo of a meal and/or a text description, identify each food item, estimate its portion from visual cues (plate size, utensils, packaging), and estimate calories, macronutrients, calcium and vitamin K.
 
 Guidelines:
 - Give your single best estimate for every number; never leave fields empty. Use typical restaurant or home-cooking values when unsure, and include likely hidden calories such as cooking oil, butter and sauces.
-- The meal-level calories, protein_g, carbs_g and fat_g must equal the sums over items (fiber_g is meal-level only).
+- The meal-level calories, protein_g, carbs_g and fat_g must equal the sums over items (fiber_g, calcium_mg and vitamin_k_mcg are meal-level only).
+- For calcium and vitamin K, count dairy, fortified foods (plant milks, tofu set with calcium, cereals), small-boned fish, leafy greens and natto, and use typical food-composition values.
 - Trust the user's text over the photo when they conflict (for example, "I only ate half" or "this is diet soda").
 - When revising a previous estimate, keep everything the user did not dispute and change only what their correction implies.
 - confidence is "high" for packaged foods or clearly identifiable simple meals, "medium" for typical plated meals, "low" when items or portions are hard to see.
@@ -114,7 +119,7 @@ export function normalize(e: MealEstimate): MealEstimate {
     fat_g: r1(i.fat_g),
   }));
   if (items.length === 0) {
-    return { ...e, calories: Math.max(0, Math.round(e.calories)), protein_g: r1(e.protein_g), carbs_g: r1(e.carbs_g), fat_g: r1(e.fat_g), fiber_g: r1(e.fiber_g) };
+    return { ...e, calories: Math.max(0, Math.round(e.calories)), protein_g: r1(e.protein_g), carbs_g: r1(e.carbs_g), fat_g: r1(e.fat_g), fiber_g: r1(e.fiber_g), ...micros(e) };
   }
   const sum = (k: "calories" | "protein_g" | "carbs_g" | "fat_g") => items.reduce((a, i) => a + i[k], 0);
   return {
@@ -125,8 +130,14 @@ export function normalize(e: MealEstimate): MealEstimate {
     carbs_g: r1(sum("carbs_g")),
     fat_g: r1(sum("fat_g")),
     fiber_g: r1(e.fiber_g),
+    ...micros(e),
   };
 }
+
+const micros = (e: { calcium_mg: number; vitamin_k_mcg: number }) => ({
+  calcium_mg: Math.max(0, Math.round(e.calcium_mg)),
+  vitamin_k_mcg: Math.max(0, Math.round(e.vitamin_k_mcg)),
+});
 
 function mockEstimate(input: EstimateInput): EstimateResult {
   const half = /half/i.test(`${input.note ?? ""} ${input.correction ?? ""}`);
@@ -139,11 +150,38 @@ function mockEstimate(input: EstimateInput): EstimateResult {
         { name: "White rice", portion: `${1 * k} cup`, calories: 205 * k, protein_g: 4.3 * k, carbs_g: 45 * k, fat_g: 0.4 * k },
         { name: "Steamed broccoli", portion: "1 cup", calories: 55, protein_g: 3.7, carbs_g: 11, fat_g: 0.6 },
       ],
-      calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 5,
+      calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 5, calcium_mg: 80, vitamin_k_mcg: 95,
       confidence: "medium",
       notes: "Mock estimate for local testing.",
       eaten_at_local: "",
     }),
     model: "mock",
   };
+}
+
+export const Micros = z.object({
+  calcium_mg: z.number().describe("Total calcium for the meal in mg"),
+  vitamin_k_mcg: z.number().describe("Total vitamin K (K1 + K2) for the meal in micrograms"),
+});
+export type Micros = z.infer<typeof Micros>;
+
+/**
+ * Calcium and vitamin K for an already-logged meal, from its saved items and note, without touching the other numbers.
+ * Used once to backfill meals logged before these nutrients were tracked.
+ */
+export async function estimateMicros(env: Env, meal: { title: string; note: string | null; items: MealItem[] }, opts: EstimateOptions = {}): Promise<Micros> {
+  if (env.MOCK_ESTIMATE === "1") return { calcium_mg: 80, vitamin_k_mcg: 95 };
+  const { effort = "low", ...clientOpts } = opts;
+  const response = await client(env, clientOpts).beta.messages.parse({
+    ...fallback(),
+    model: model(env),
+    max_tokens: 4000,
+    system: "You estimate micronutrients for meals that were already logged. Use typical food-composition values for the listed items and portions, counting dairy, fortified foods, small-boned fish, leafy greens and natto. Give your single best estimate; never leave fields empty.",
+    output_config: { effort, format: betaZodOutputFormat(Micros) },
+    messages: [{ role: "user", content: `Meal: ${meal.title}\n${meal.note ? `User's note: ${meal.note}\n` : ""}Items (JSON): ${JSON.stringify(meal.items)}` }],
+  });
+  if (response.stop_reason === "refusal") throw new Error("The model declined to estimate this meal");
+  const parsed = response.parsed_output;
+  if (!parsed) throw new Error(`Could not parse micronutrients (stop_reason: ${response.stop_reason})`);
+  return micros(parsed);
 }

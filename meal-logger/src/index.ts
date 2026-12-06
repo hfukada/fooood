@@ -33,8 +33,12 @@ app.put("/api/me/goals", async (c) => {
   const b = await c.req.json<Record<string, unknown>>();
   const num = (v: unknown) => (v === null || v === "" || v === undefined ? null : Number(v));
   const user = c.get("user");
-  await c.env.DB.prepare("UPDATE users SET calorie_goal=?, protein_goal_g=?, carbs_goal_g=?, fat_goal_g=? WHERE id=?")
-    .bind(num(b.calorie_goal), num(b.protein_goal_g), num(b.carbs_goal_g), num(b.fat_goal_g), user.id)
+  const fields = ["calorie_goal", "protein_goal_g", "carbs_goal_g", "fat_goal_g", "fiber_goal_g", "calcium_goal_mg", "vitamin_k_goal_mcg"] as const;
+  const values = fields.map((k) => num(b[k]));
+  const bad = fields.find((k, i) => values[i] !== null && (!isFinite(values[i]!) || values[i]! < 0));
+  if (bad) return c.json({ error: `Bad value for ${bad}` }, 400);
+  await c.env.DB.prepare(`UPDATE users SET ${fields.map((k) => `${k}=?`).join(", ")} WHERE id=?`)
+    .bind(...values, user.id)
     .run();
   return c.json(await c.env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first());
 });
@@ -56,7 +60,8 @@ app.get("/api/summary", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT date(eaten_at, ? || ' minutes') AS day, COUNT(*) AS meals,
             ROUND(SUM(calories)) AS calories, ROUND(SUM(protein_g),1) AS protein_g,
-            ROUND(SUM(carbs_g),1) AS carbs_g, ROUND(SUM(fat_g),1) AS fat_g, ROUND(SUM(fiber_g),1) AS fiber_g
+            ROUND(SUM(carbs_g),1) AS carbs_g, ROUND(SUM(fat_g),1) AS fat_g, ROUND(SUM(fiber_g),1) AS fiber_g,
+            ROUND(SUM(calcium_mg)) AS calcium_mg, ROUND(SUM(vitamin_k_mcg)) AS vitamin_k_mcg
      FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ? GROUP BY day ORDER BY day`,
   )
     .bind(String(offset), c.get("user").id, from, to)
@@ -113,7 +118,7 @@ app.patch("/api/meals/:id", async (c) => {
   const meal = await getMeal(c.env, user.id, c.req.param("id"));
   if (!meal) return c.json({ error: "Not found" }, 404);
   const b = await c.req.json<Record<string, unknown>>();
-  const numeric = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g"] as const;
+  const numeric = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "calcium_mg", "vitamin_k_mcg"] as const;
   const changes: Partial<Record<Editable, string | number | null>> = {};
   for (const k of numeric) if (k in b) changes[k] = b[k] === null ? null : Number(b[k]);
   for (const k of ["title", "note", "eaten_at"] as const) if (k in b) changes[k] = b[k] as string | null;
