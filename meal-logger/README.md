@@ -1,12 +1,12 @@
 # Meal Log
 
-Snap a photo of a meal (optionally add a note) and Claude estimates calories, protein, carbs, fat and fiber. No manual entry. Runs on Cloudflare Workers with D1 (data), R2 (photos) and Cloudflare Access (Google sign-in). Each Google account gets its own meals and goals. The same Worker also serves a Discord bot for logging and chatting about meals.
+Snap a photo of a meal (optionally add a note) and Claude estimates calories, protein, carbs, fat and fiber. No manual entry. Runs on Cloudflare Workers with D1 (data) and "Sign in with Google", all on the free plan with no payment method. Each Google account gets its own meals and goals. The same Worker also serves a Discord bot for logging and chatting about meals.
 
 ## What's in v1
 
-- Photo and/or text logging. The browser shrinks photos to 1568 px JPEG before upload.
+- Photo and/or text logging. The browser shrinks photos to 1568 px JPEG before upload. Photos are used for the estimate only and are not stored.
 - Per-item breakdown (portion, kcal, P/C/F) with a confidence level.
-- "Tell Claude what to fix" on any meal: plain-language corrections ("it was 2 eggs", "half portion") re-run the estimate against the original photo.
+- "Tell Claude what to fix" on any meal: plain-language corrections ("it was 2 eggs", "half portion") re-run the estimate from the previous estimate and note.
 - Hand edits of the numbers, and delete.
 - Daily summary with progress bars against per-user goals, previous/next day navigation, logging to past days.
 - Installable to the phone home screen (web manifest), light and dark themes.
@@ -15,8 +15,8 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 ## Layout
 
 ```
-src/index.ts         Hono routes (/api/*) and the Discord endpoint (/discord/interactions)
-src/auth.ts          Cloudflare Access JWT check, email allowlist, user rows
+src/index.ts         Hono routes (/api/*, /auth/*) and the Discord endpoint (/discord/interactions)
+src/auth.ts          Sign in with Google, session cookie, email allowlist, user rows
 src/estimate.ts      estimateMeal(): Claude vision + structured output
 src/llm.ts           Anthropic client and refusal-fallback settings
 src/meals.ts         D1 meal helpers, with the meal_edits audit trail
@@ -25,10 +25,12 @@ src/discord/         Discord bot: signature check, commands, /ask chat tools, ch
 scripts/             register-commands.ts (registers the bot's slash commands)
 migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits)
 public/              Static front end (no build step)
-test/                vitest unit + local D1/R2 integration tests
+test/                vitest unit + local D1 integration tests
 ```
 
-API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo, note, eaten_at), `POST /api/meals/:id/revise` ({correction}), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`, `GET /api/meals/:id/photo`.
+API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo, note, eaten_at), `POST /api/meals/:id/revise` ({correction}), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`.
+
+Auth: `GET /auth/login`, `GET /auth/callback`, `GET /auth/logout`.
 
 ## Run locally
 
@@ -41,29 +43,41 @@ npm run typecheck
 npm test                            # migrates the local DB, then runs vitest (no Discord or Claude calls)
 ```
 
-`.env` is read only by `wrangler dev`, and only when no `.dev.vars` file exists. It is never uploaded.
+## Configuration
+
+| Where | What | Deployed? |
+|---|---|---|
+| `wrangler.jsonc` `"vars"` | Non-sensitive config: `TIMEZONE`, `GOOGLE_CLIENT_ID`, `ALLOWED_EMAILS`, `CLAUDE_MODEL`, `DISCORD_USER_MAP` | Yes, on every `npm run deploy` (committed, visible in the dashboard) |
+| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID` | Yes, by `npm run secrets:push` (stored encrypted; kept across deploys) |
+| `.env` (gitignored) | Local overrides: `DEV_USER_EMAIL`, `MOCK_ESTIMATE`, empty `GOOGLE_CLIENT_ID`, optional `ANTHROPIC_API_KEY` | No. Read only by `wrangler dev`, and only when no `.dev.vars` file exists |
+
+- Deploys overwrite `"vars"`, so dashboard edits to them are lost. Change them in `wrangler.jsonc`.
+- `secrets:push` (`wrangler secret bulk`) adds or updates secrets but never deletes; remove one with `npx wrangler secret delete NAME`.
 
 ## Deploy
 
 1. `npx wrangler login`
-2. `npx wrangler d1 create meal-logger`, then paste the `database_id` into `wrangler.jsonc`.
-3. `npx wrangler r2 bucket create meal-logger-photos`
-4. `npm run db:migrate`
-5. `npx wrangler secret put ANTHROPIC_API_KEY` (key from console.anthropic.com).
-6. `npm run deploy`. Note the URL, e.g. `https://meal-logger.<you>.workers.dev`.
+2. Create the D1 database with Terraform (`../infra/README.md`), then paste `d1_database_id` into `wrangler.jsonc`.
+3. `npm run db:migrate`
+4. In `wrangler.jsonc` set `GOOGLE_CLIENT_ID` and `ALLOWED_EMAILS`.
+5. `npm run deploy`. The URL is `https://meal-logger.<sub>.workers.dev`.
+6. `cp .env.prod.example .env.prod`, fill it in, then `npm run secrets:push`.
 
-## Google sign-in (Cloudflare Access)
+## Google sign-in
 
-Access does the Google login in front of the Worker, so the app never handles passwords or OAuth tokens. It's free for up to 50 users.
+The Worker does "Sign in with Google" itself (OpenID Connect with PKCE), then keeps you signed in with its own signed cookie for 30 days. Only emails in `ALLOWED_EMAILS` get in; an empty list lets nobody in. The list is checked on every request, so removing an email takes effect immediately.
 
-1. In Google Cloud Console, create an OAuth client (Web application) with redirect URI `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`.
-2. In Cloudflare Zero Trust: Settings → Authentication → Login methods → add Google, paste the client ID and secret.
-3. Access → Applications → Add → Self-hosted. Domain: your Worker's hostname. Policy: Allow, Include → Emails → your two Google addresses. Login method: Google only.
-4. Copy the application's **AUD tag**. In `wrangler.jsonc` set `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`), `ACCESS_AUD`, and `ALLOWED_EMAILS` (same two emails, comma-separated). Redeploy.
+Google Cloud Console → APIs & Services:
 
-The Worker verifies the Access JWT on every `/api` call and rejects anything else, so the Worker can't be reached around Access. Locally, with `ACCESS_TEAM_DOMAIN` empty, `DEV_USER_EMAIL` is used instead.
+1. **OAuth consent screen:** External, Testing mode. Add both Google accounts as test users.
+2. **Credentials → Create OAuth client ID → Web application:**
+   - Authorized JavaScript origin: `https://meal-logger.<sub>.workers.dev`
+   - Authorized redirect URI: `https://meal-logger.<sub>.workers.dev/auth/callback`
+3. Put the client ID in `GOOGLE_CLIENT_ID` (`wrangler.jsonc`) and the secret in `GOOGLE_CLIENT_SECRET` (`.env.prod`).
 
-**Discord bot:** add a second Access application for path `/discord/*` on the same hostname with a **Bypass** policy (Everyone), since Discord's servers can't sign in. The bot verifies Discord's request signatures itself.
+Locally, `.env` sets `GOOGLE_CLIENT_ID=` (empty) and `DEV_USER_EMAIL` stands in for sign-in. To try real sign-in locally, remove that line, put `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` in `.env`, and add `http://localhost:8787` and `http://localhost:8787/auth/callback` to the OAuth client.
+
+`/discord/interactions` isn't behind sign-in; the bot verifies Discord's request signatures itself.
 
 ## Discord bot
 
@@ -81,7 +95,7 @@ Setup:
 
 1. At https://discord.com/developers/applications create an application. Copy the *Application ID* and *Public Key*; under *Bot* copy the token.
 2. Fill `DISCORD_USER_MAP` in `wrangler.jsonc`. To find your Discord user id, run any command once: the bot replies with it if you're not mapped.
-3. `npx wrangler secret put DISCORD_PUBLIC_KEY` and `npx wrangler secret put DISCORD_APPLICATION_ID`.
+3. Put `DISCORD_PUBLIC_KEY` and `DISCORD_APPLICATION_ID` in `.env.prod`, then `npm run secrets:push`.
 4. Deploy, then set the *Interactions Endpoint URL* in the Discord portal to `https://<worker>/discord/interactions`. Discord sends a signed ping to check it.
 5. `DISCORD_APPLICATION_ID=... DISCORD_BOT_TOKEN=... npm run register-commands`
 6. From the portal's *Installation* page, add the app to your server or to your own account (so it works in DMs too).
@@ -91,10 +105,10 @@ Known limits:
 - **Slash commands instead of plain messages.** HTTP interactions can't read normal channel messages; that would need an always-on gateway bot.
 - **Time budget.** Work after the acknowledgement has about 30 seconds. Bot calls use low effort, a 25 s timeout and no retry. If replies get cut off, move the work to a Cloudflare Queue.
 - **Photos.** The bot asks Discord's media proxy for a JPEG resized to 1568 px and falls back to the original. Only JPEG, PNG, WebP and GIF are accepted, up to 5 MB. Only the first photo in a message is used.
-- **Time zone** comes from `TIMEZONE`, defaulting to the machine's zone (UTC on Cloudflare).
+- **Time zone** comes from `TIMEZONE` in `wrangler.jsonc`; if empty, the machine's zone (UTC on Cloudflare).
 
 ## Model and cost
 
-`CLAUDE_MODEL` defaults to `claude-opus-5-5` with effort `medium`. Rough guess: about 2–5 cents per photo. Set `CLAUDE_MODEL=claude-sonnet-5-5` to cut that roughly in half. Server-side refusal fallback is on, so a rare safety-classifier decline is retried on another model automatically.
+`CLAUDE_MODEL` defaults to `claude-opus-5-5` with effort `medium`. Rough guess: about 2–5 cents per photo. Set `"CLAUDE_MODEL": "claude-sonnet-5-5"` in `wrangler.jsonc` to cut that roughly in half. Server-side refusal fallback is on, so a rare safety-classifier decline is retried on another model automatically.
 
 Estimates from photos are approximate (portion size is the biggest source of error). The note field and "fix" box are the quickest way to tighten them.

@@ -1,13 +1,16 @@
 export interface Env {
   DB: D1Database;
-  PHOTOS: R2Bucket;
   ASSETS: Fetcher;
   ANTHROPIC_API_KEY: string;
   CLAUDE_MODEL?: string;
   /** IANA zone for the Discord bot's "today" and meal times. */
   TIMEZONE?: string;
-  ACCESS_TEAM_DOMAIN?: string;
-  ACCESS_AUD?: string;
+  /** Google OAuth client for sign-in. Unset locally to use DEV_USER_EMAIL instead. */
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  /** Signs session cookies. Any long random string. */
+  SESSION_SECRET?: string;
+  /** Comma-separated Google emails allowed in. Empty lets nobody in. */
   ALLOWED_EMAILS?: string;
   DEV_USER_EMAIL?: string;
   /** Local testing: "1" returns a canned estimate instead of calling Claude. */
