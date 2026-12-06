@@ -4,6 +4,11 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Custom Domain: wrangler creates the DNS record and certificate in the fukada.us zone on deploy.
+  "routes": [{ "pattern": "fooood.oog.fukada.us", "custom_domain": true }],
+  // Serve only on the custom domain: no meal-logger.<sub>.workers.dev URL, no per-version preview URLs.
+  "workers_dev": false,
+  "preview_urls": false,
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*", "/auth/*", "/discord/*"] },
   "d1_databases": [
     // Create with: npx wrangler d1 create meal-logger   (then paste the id here)

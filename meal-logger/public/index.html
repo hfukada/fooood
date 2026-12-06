@@ -12,20 +12,16 @@
 </head>
 <body>
   <header class="top">
-    <button id="prevDay" class="icon" aria-label="Previous day">‹</button>
-    <button id="dayLabel" class="day" title="Jump to today">Today</button>
-    <button id="nextDay" class="icon" aria-label="Next day">›</button>
+    <button id="dayLabel" class="day" title="Back to top">Today</button>
     <button id="openGoals" class="icon gear" aria-label="Settings">⚙</button>
     <nav class="views" aria-label="View">
-      <button class="small" data-view="day" aria-pressed="true">Day</button>
+      <button class="small" data-view="feed" aria-pressed="true">Meals</button>
       <button class="small" data-view="trends" aria-pressed="false">Trends</button>
       <button class="small" data-view="foods" aria-pressed="false">Foods</button>
     </nav>
   </header>
 
-  <main id="dayView">
-    <section id="summary" class="card summary" aria-live="polite"></section>
-
+  <main id="feed">
     <section class="card log">
       <form id="logForm">
         <label class="photo-pick" id="photoPick">
@@ -43,7 +39,8 @@
       </form>
     </section>
 
-    <section id="meals" class="meals"></section>
+    <div id="days"></div>
+    <button id="more" class="more" type="button">Load older meals</button>
   </main>
 
   <main id="trends" hidden>

@@ -64,12 +64,13 @@ app.post("/api/goals/suggest", async (c) => {
   }
 });
 
-// List meals in [from, to). The browser sends its local day boundaries as UTC ISO strings.
+// List meals in [from, to), oldest first, at most `limit` (default and cap 500). The browser sends its local day boundaries as UTC ISO strings.
 app.get("/api/meals", async (c) => {
   const from = c.req.query("from");
   const to = c.req.query("to");
   if (!from || !to) return c.json({ error: "from and to are required" }, 400);
-  return c.json((await listMeals(c.env, c.get("user").id, from, to)).map(toApi));
+  const limit = Math.min(500, Math.max(1, Math.trunc(Number(c.req.query("limit"))) || 500)); // oldest first, so limit=1 is the earliest meal
+  return c.json((await listMeals(c.env, c.get("user").id, from, to, limit)).map(toApi));
 });
 
 // Daily totals for charts/history: groups by local date using the client's UTC offset in minutes.

@@ -63,7 +63,7 @@ npm test                            # migrates the local DB, then runs vitest (n
 2. Create the D1 database with Terraform (`../infra/README.md`), then paste `d1_database_id` into `wrangler.jsonc`.
 3. In `wrangler.jsonc` set `GOOGLE_CLIENT_ID` and `ALLOWED_EMAILS`.
 4. `cp .env.prod.example .env.prod` and fill it in.
-5. `npm run deploy:all`. The URL is `https://meal-logger.<sub>.workers.dev`.
+5. `npm run deploy:all`. The URL is `https://fooood.oog.fukada.us` (the `routes` custom domain in `wrangler.jsonc`; the workers.dev URL is turned off).
 
 `deploy:all` is the whole deployment, and is what to run for every later release too:
 
@@ -80,8 +80,8 @@ Google Cloud Console → APIs & Services:
 
 1. **OAuth consent screen:** External, Testing mode. Add both Google accounts as test users.
 2. **Credentials → Create OAuth client ID → Web application:**
-   - Authorized JavaScript origin: `https://meal-logger.<sub>.workers.dev`
-   - Authorized redirect URI: `https://meal-logger.<sub>.workers.dev/auth/callback`
+   - Authorized JavaScript origin: `https://fooood.oog.fukada.us`
+   - Authorized redirect URI: `https://fooood.oog.fukada.us/auth/callback`
 3. Put the client ID in `GOOGLE_CLIENT_ID` (`wrangler.jsonc`) and the secret in `GOOGLE_CLIENT_SECRET` (`.env.prod`).
 
 Locally, `.env` sets `GOOGLE_CLIENT_ID=` (empty) and `DEV_USER_EMAIL` stands in for sign-in. To try real sign-in locally, remove that line, put `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` in `.env`, and add `http://localhost:8787` and `http://localhost:8787/auth/callback` to the OAuth client.

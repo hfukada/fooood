@@ -34,6 +34,12 @@ input, textarea { font: inherit; width: 100%; padding: 10px; border: 1px solid v
 
 /* Summary */
 .summary .kcal { display: flex; align-items: baseline; gap: 6px; }
+/* Day summary is a <details>: the kcal line toggles the nutrient bars. */
+details.summary > summary { cursor: pointer; list-style: none; }
+details.summary > summary::-webkit-details-marker { display: none; }
+details.summary .count { margin-left: auto; font-size: .85rem; }
+details.summary .count::after { content: " ▾"; }
+details.summary[open] .count::after { content: " ▴"; }
 .summary .kcal b { font-size: 2rem; }
 /* One grid for all rows so the tracks line up; each .bar contributes its three cells. */
 .bars { display: grid; grid-template-columns: 64px minmax(60px, 1fr) auto; align-items: center; gap: 8px; margin-top: 10px; font-size: .9rem; }
@@ -76,6 +82,12 @@ input, textarea { font: inherit; width: 100%; padding: 10px; border: 1px solid v
 .edit .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
 .edit label, dialog label { font-size: .85rem; color: var(--muted); display: grid; gap: 4px; }
 .empty-day { text-align: center; color: var(--muted); padding: 20px; }
+
+/* Feed */
+.day-head { margin: 22px 4px 0; font-size: .95rem; font-weight: 600; color: var(--muted); }
+.more { display: block; margin: 16px auto; padding: 10px; background: none; border: 0; color: var(--muted); font-size: .9rem; }
+.more:disabled { cursor: default; }
+.top { border-bottom: 1px solid var(--line); }
 
 dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); width: min(94vw, 440px); }
 dialog form { display: grid; gap: 10px; }
