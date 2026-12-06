@@ -5,6 +5,7 @@ import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./es
 import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, rowToEstimate, toApi, toBase64, updateMeal, type Editable } from "./meals";
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
+import { foodStats, parseFoodQuery } from "./foods";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
 const app = new Hono<Ctx>();
@@ -87,6 +88,18 @@ app.get("/api/summary", async (c) => {
     .bind(String(offset), c.get("user").id, from, to)
     .all();
   return c.json(results);
+});
+
+// Top contributing foods or categories for one nutrient in [from, to); optional search ("ice cream") gives that food's total and share.
+app.get("/api/foods", async (c) => {
+  let q;
+  try {
+    q = parseFoodQuery(c.req.query());
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+  return c.json(await foodStats(c.env, c.get("user").id, q));
 });
 
 // Log a meal: photo and/or note -> Claude estimate -> saved row. The photo is used for the estimate only, not stored.

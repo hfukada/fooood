@@ -5,12 +5,13 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 ## What's in v1
 
 - Photo and/or text logging. The browser shrinks photos to 1568 px JPEG before upload. Photos are used for the estimate only and are not stored.
-- Per-item breakdown (portion, kcal, P/C/F) with a confidence level.
+- Per-item breakdown (portion, kcal, P/C/F) with a confidence level. Each item also stores fiber, calcium, vitamin K, a generic food name (e.g. "ice cream") and a category from the `food_categories` table; meal totals are the item sums.
 - "Tell Claude what to fix" on any meal: plain-language corrections ("it was 2 eggs", "half portion") re-run the estimate from the previous estimate and note.
 - Hand edits of the numbers, and delete.
 - Daily summary with progress bars against per-user goal ranges (calories, macros, fiber, calcium, vitamin K), previous/next day navigation, logging to past days.
 - Settings: weight, height, age, sex, training hours/week and an optional target weight calculate a low/high range per nutrient (`src/goals.ts`: Mifflin-St Jeor, IOC/ACSM sports guidance, US DRIs). Every number stays editable before saving.
 - Trends view: one chart per nutrient over 7/30/90 days with daily bars, a 7-day average and the goal line, plus a table view. Chart.js 4.6.2 is loaded from jsDelivr (with an integrity hash) only when Trends is opened.
+- Foods view: top contributing foods or categories for any nutrient over 7/30/90 days, with each one's share, and a lookup ("ice cream") that gives that food's total, share and daily average (`GET /api/foods`, `src/foods.ts`).
 - Installable to the phone home screen (web manifest), light and dark themes.
 - Every change to a meal (web or Discord) is recorded in `meal_edits` with before/after JSON and a reason.
 
@@ -24,8 +25,8 @@ src/llm.ts           Anthropic client and refusal-fallback settings
 src/meals.ts         D1 meal helpers, with the meal_edits audit trail
 src/time.ts          Time zone helpers for the bot
 src/discord/         Discord bot: signature check, commands, /ask chat tools, chat history
-scripts/             register-commands.ts (registers the bot's slash commands); backfill-nutrients.ts (one-off, below)
-migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges)
+scripts/             register-commands.ts (registers the bot's slash commands); backfill-items.ts (one-off, below); import-meals.ts
+migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges; 0005 food categories)
 public/              Static front end (no build step)
 test/                vitest unit + local D1 integration tests
 ```
@@ -93,7 +94,7 @@ Locally, `.env` sets `GOOGLE_CLIENT_ID=` (empty) and `DEV_USER_EMAIL` stands in 
 |---|---|
 | `/log photo: note:` | Photo and/or note → Claude estimates macros → saved as a meal. The note can say when ("lunch yesterday") or correct what the photo shows ("half eaten"). |
 | Right-click a message → Apps → **Log meal** | Logs a photo you already posted (its text becomes the note). |
-| `/ask message:` | Chat about your meals. Claude can look them up, re-estimate with a correction ("that was a small"), set exact numbers, add a text-only meal, or delete one when asked. Remembers the last 20 turns. |
+| `/ask message:` | Chat about your meals. Claude can look them up, re-estimate with a correction ("that was a small"), set exact numbers, add a text-only meal, delete one when asked, or answer pattern questions ("top calcium sources this month", "how many calories from ice cream this week") with the same queries as the Foods view. Remembers the last 20 turns. |
 | `/today date:` | Today's (or another day's) meals and totals. |
 | `/forget` | Clears the `/ask` conversation. |
 
@@ -115,16 +116,20 @@ Known limits:
 - **Photos.** The bot asks Discord's media proxy for a JPEG resized to 1568 px and falls back to the original. Only JPEG, PNG, WebP and GIF are accepted, up to 5 MB. Only the first photo in a message is used.
 - **Time zone** comes from `TIMEZONE` in `wrangler.jsonc`; if empty, the machine's zone (UTC on Cloudflare).
 
-## Backfilling calcium and vitamin K
+## Food categories
 
-Meals logged before migration 0003 have no calcium or vitamin K; they show as gaps in Trends. To estimate them once from each meal's saved items and note (one low-effort Claude call per meal, other numbers untouched, each change recorded in `meal_edits`):
+Claude must pick each item's category from the `food_categories` table (seeded by migration 0005). To change the list, add a migration or run SQL against D1; new estimates use the current rows, and items keep the slug they were saved with.
+
+## Backfilling per-item details
+
+Items logged before migration 0005 have no food name, category, fiber, calcium or vitamin K; they show as "Uncategorized" and are counted as missing in the Foods view. To fill them once (one low-effort Claude call per meal; calories and macros untouched; the meal's fiber, calcium and vitamin K become the item sums; each change recorded in `meal_edits`):
 
 ```sh
-npm run db:migrate                       # adds the columns in production
-npm run backfill:nutrients -- --remote   # reads ANTHROPIC_API_KEY from .env.prod
+npm run db:migrate                    # adds food_categories in production
+npm run backfill:items -- --remote    # reads ANTHROPIC_API_KEY from .env.prod
 ```
 
-Without `--remote` it runs against local D1. Re-running only touches meals still missing calcium.
+Without `--remote` it runs against local D1. Re-running only touches meals that still have an item without a category.
 
 ## Importing meals from another log
 

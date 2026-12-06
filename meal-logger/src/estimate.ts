@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { model, type Env } from "./env";
+import { type Category, loadCategories } from "./foods";
 import { client, fallback, type ClientOptions } from "./llm";
 
 export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
@@ -10,18 +11,23 @@ export const isImageType = (t: string | null | undefined): t is ImageType => IMA
 /** Claude's per-image limit. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-export const MealItem = z.object({
-  name: z.string(),
+const ItemBase = z.object({
+  name: z.string().describe("Display name, as specific as useful, e.g. 'Häagen-Dazs vanilla ice cream'"),
+  food: z.string().describe("Generic food name for grouping: lowercase, singular, no brand, size or cooking detail, e.g. 'ice cream', 'white rice', 'milk', 'chicken breast'"),
+  category: z.string(),
   portion: z.string().describe("Estimated amount, e.g. '1 cup', '150 g', '2 slices'"),
   calories: z.number(),
   protein_g: z.number(),
   carbs_g: z.number(),
   fat_g: z.number(),
+  fiber_g: z.number(),
+  calcium_mg: z.number().describe("Calcium in mg"),
+  vitamin_k_mcg: z.number().describe("Vitamin K (K1 + K2) in micrograms"),
 });
 
-export const MealEstimate = z.object({
+const MealBase = z.object({
   title: z.string().describe("Short name for the meal, e.g. 'Chicken teriyaki bowl'"),
-  items: z.array(MealItem),
+  items: z.array(ItemBase),
   calories: z.number(),
   protein_g: z.number(),
   carbs_g: z.number(),
@@ -34,12 +40,22 @@ export const MealEstimate = z.object({
   eaten_at_local: z.string().describe("Local time 'YYYY-MM-DDTHH:MM' only if the user's note says when it was eaten; otherwise empty string"),
 });
 
-export type MealItem = z.infer<typeof MealItem>;
-export type MealEstimate = z.infer<typeof MealEstimate>;
+/** category must be one of the known category slugs (food_categories), which live in D1, so the schema is built per request. */
+const categoryEnum = (slugs: string[]) => {
+  if (slugs.length === 0) throw new Error("No food categories to choose from");
+  return z.enum(slugs as [string, ...string[]]).describe("Closest category; mixed_dishes for things that can't be split (pizza, burrito, curry), other only when nothing fits");
+};
+const mealEstimateSchema = (slugs: string[]) => MealBase.extend({ items: z.array(ItemBase.extend({ category: categoryEnum(slugs) })) });
+
+export type MealItem = z.infer<typeof ItemBase>;
+/** Items as saved. Meals logged before per-item details were tracked lack food, category, fiber, calcium and vitamin K until backfilled. */
+export type StoredItem = Omit<MealItem, ItemDetail> & Partial<Pick<MealItem, ItemDetail>>;
+type ItemDetail = "food" | "category" | "fiber_g" | "calcium_mg" | "vitamin_k_mcg";
+export type MealEstimate = z.infer<typeof MealBase>;
 export type EstimateResult = MealEstimate & { model: string };
 /** Nutrients added after launch are optional: older meals may not have them yet. */
-export type PreviousEstimate = Omit<MealEstimate, "notes" | "eaten_at_local" | "calcium_mg" | "vitamin_k_mcg"> &
-  { notes?: string; calcium_mg?: number; vitamin_k_mcg?: number };
+export type PreviousEstimate = Omit<MealEstimate, "notes" | "eaten_at_local" | "calcium_mg" | "vitamin_k_mcg" | "items"> &
+  { notes?: string; calcium_mg?: number; vitamin_k_mcg?: number; items: StoredItem[] };
 
 export interface EstimateInput {
   imageBase64?: string;
@@ -58,11 +74,12 @@ export interface EstimateOptions extends ClientOptions {
   effort?: "low" | "medium" | "high";
 }
 
-const SYSTEM = `You are a nutrition estimator for a personal meal log. Given a photo of a meal and/or a text description, identify each food item, estimate its portion from visual cues (plate size, utensils, packaging), and estimate calories, macronutrients, calcium and vitamin K.
+const SYSTEM = `You are a nutrition estimator for a personal meal log. Given a photo of a meal and/or a text description, identify each food item, estimate its portion from visual cues (plate size, utensils, packaging), and estimate calories, macronutrients, fiber, calcium and vitamin K for each item.
 
 Guidelines:
 - Give your single best estimate for every number; never leave fields empty. Use typical restaurant or home-cooking values when unsure, and include likely hidden calories such as cooking oil, butter and sauces.
-- The meal-level calories, protein_g, carbs_g and fat_g must equal the sums over items (fiber_g, calcium_mg and vitamin_k_mcg are meal-level only).
+- The meal-level totals must equal the sums over items for every nutrient.
+- For each item, food is a short generic name used to group the same food across meals (the same food always gets the same name), and category is the closest allowed category.
 - For calcium and vitamin K, count dairy, fortified foods (plant milks, tofu set with calcium, cereals), small-boned fish, leafy greens and natto, and use typical food-composition values.
 - Trust the user's text over the photo when they conflict (for example, "I only ate half" or "this is diet soda").
 - When revising a previous estimate, keep everything the user did not dispute and change only what their correction implies.
@@ -89,15 +106,17 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   if (input.note) lines.push(`User's note about this meal: ${input.note}`);
   if (input.previous) lines.push(`Previous estimate (JSON): ${JSON.stringify(input.previous)}`);
   if (input.correction) lines.push(`User's correction: ${input.correction}`);
+  if (input.previous?.items.some((i) => i.category === undefined)) lines.push("Items in the previous estimate without food, category, fiber, calcium or vitamin K need those filled in.");
   if (!input.note && !input.previous) lines.push("Estimate the nutrition for the meal in this photo.");
   content.push({ type: "text", text: lines.join("\n\n") });
 
+  const slugs = (await loadCategories(env)).map((c) => c.slug);
   const response = await client(env, clientOpts).beta.messages.parse({
     ...fallback(),
     model: model(env),
     max_tokens: 16000,
     system: SYSTEM,
-    output_config: { effort, format: betaZodOutputFormat(MealEstimate) },
+    output_config: { effort, format: betaZodOutputFormat(mealEstimateSchema(slugs)) },
     messages: [{ role: "user", content }],
   });
 
@@ -108,36 +127,23 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   return { ...normalize(parsed), model: response.model };
 }
 
-/** Rounds numbers and makes meal totals match the item sums. */
-export function normalize(e: MealEstimate): MealEstimate {
-  const r1 = (n: number) => Math.max(0, Math.round(n * 10) / 10);
-  const items = e.items.map((i) => ({
-    ...i,
-    calories: Math.max(0, Math.round(i.calories)),
-    protein_g: r1(i.protein_g),
-    carbs_g: r1(i.carbs_g),
-    fat_g: r1(i.fat_g),
-  }));
-  if (items.length === 0) {
-    return { ...e, calories: Math.max(0, Math.round(e.calories)), protein_g: r1(e.protein_g), carbs_g: r1(e.carbs_g), fat_g: r1(e.fat_g), fiber_g: r1(e.fiber_g), ...micros(e) };
-  }
-  const sum = (k: "calories" | "protein_g" | "carbs_g" | "fat_g") => items.reduce((a, i) => a + i[k], 0);
-  return {
-    ...e,
-    items,
-    calories: Math.round(sum("calories")),
-    protein_g: r1(sum("protein_g")),
-    carbs_g: r1(sum("carbs_g")),
-    fat_g: r1(sum("fat_g")),
-    fiber_g: r1(e.fiber_g),
-    ...micros(e),
-  };
-}
+const r1 = (n: number) => Math.max(0, Math.round(n * 10) / 10);
+const r0 = (n: number) => Math.max(0, Math.round(n));
+const SUMMED = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "calcium_mg", "vitamin_k_mcg"] as const;
+/** Rounding per nutrient: whole kcal, mg and µg; grams to 0.1. */
+const ROUND: Record<(typeof SUMMED)[number], (n: number) => number> = {
+  calories: r0, protein_g: r1, carbs_g: r1, fat_g: r1, fiber_g: r1, calcium_mg: r0, vitamin_k_mcg: r0,
+};
+const roundAll = <T extends Record<(typeof SUMMED)[number], number>>(o: T): T =>
+  ({ ...o, ...Object.fromEntries(SUMMED.map((k) => [k, ROUND[k](o[k])])) });
 
-const micros = (e: { calcium_mg: number; vitamin_k_mcg: number }) => ({
-  calcium_mg: Math.max(0, Math.round(e.calcium_mg)),
-  vitamin_k_mcg: Math.max(0, Math.round(e.vitamin_k_mcg)),
-});
+/** Rounds numbers, tidies food names and makes meal totals match the item sums. */
+export function normalize(e: MealEstimate): MealEstimate {
+  const items = e.items.map((i) => roundAll({ ...i, food: i.food.trim().toLowerCase() || i.name.trim().toLowerCase() }));
+  if (items.length === 0) return roundAll({ ...e, items });
+  const sums = Object.fromEntries(SUMMED.map((k) => [k, ROUND[k](items.reduce((a, i) => a + i[k], 0))]));
+  return { ...e, items, ...sums };
+}
 
 function mockEstimate(input: EstimateInput): EstimateResult {
   const half = /half/i.test(`${input.note ?? ""} ${input.correction ?? ""}`);
@@ -146,11 +152,14 @@ function mockEstimate(input: EstimateInput): EstimateResult {
     ...normalize({
       title: input.previous?.title || "Grilled chicken, rice and broccoli",
       items: [
-        { name: "Grilled chicken breast", portion: `${150 * k} g`, calories: 248 * k, protein_g: 46 * k, carbs_g: 0, fat_g: 5.4 * k },
-        { name: "White rice", portion: `${1 * k} cup`, calories: 205 * k, protein_g: 4.3 * k, carbs_g: 45 * k, fat_g: 0.4 * k },
-        { name: "Steamed broccoli", portion: "1 cup", calories: 55, protein_g: 3.7, carbs_g: 11, fat_g: 0.6 },
+        { name: "Grilled chicken breast", food: "chicken breast", category: "poultry", portion: `${150 * k} g`, calories: 248 * k, protein_g: 46 * k, carbs_g: 0, fat_g: 5.4 * k,
+          fiber_g: 0, calcium_mg: 10 * k, vitamin_k_mcg: 0 },
+        { name: "White rice", food: "white rice", category: "grains", portion: `${1 * k} cup`, calories: 205 * k, protein_g: 4.3 * k, carbs_g: 45 * k, fat_g: 0.4 * k,
+          fiber_g: 0.6 * k, calcium_mg: 10 * k, vitamin_k_mcg: 0 },
+        { name: "Steamed broccoli", food: "broccoli", category: "vegetables", portion: "1 cup", calories: 55, protein_g: 3.7, carbs_g: 11, fat_g: 0.6,
+          fiber_g: 4.4, calcium_mg: 60, vitamin_k_mcg: 95 },
       ],
-      calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 5, calcium_mg: 80, vitamin_k_mcg: 95,
+      calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0, calcium_mg: 0, vitamin_k_mcg: 0,
       confidence: "medium",
       notes: "Mock estimate for local testing.",
       eaten_at_local: "",
@@ -159,29 +168,45 @@ function mockEstimate(input: EstimateInput): EstimateResult {
   };
 }
 
-export const Micros = z.object({
-  calcium_mg: z.number().describe("Total calcium for the meal in mg"),
-  vitamin_k_mcg: z.number().describe("Total vitamin K (K1 + K2) for the meal in micrograms"),
-});
-export type Micros = z.infer<typeof Micros>;
+export type ItemDetails = Pick<MealItem, ItemDetail>;
 
 /**
- * Calcium and vitamin K for an already-logged meal, from its saved items and note, without touching the other numbers.
- * Used once to backfill meals logged before these nutrients were tracked.
+ * Food name, category, fiber, calcium and vitamin K for each item of an already-logged meal, without touching its other numbers.
+ * Used once to backfill meals logged before items carried these. Returns one entry per item, in order.
  */
-export async function estimateMicros(env: Env, meal: { title: string; note: string | null; items: MealItem[] }, opts: EstimateOptions = {}): Promise<Micros> {
-  if (env.MOCK_ESTIMATE === "1") return { calcium_mg: 80, vitamin_k_mcg: 95 };
+export async function estimateItemDetails(
+  env: Env,
+  meal: { title: string; note: string | null; items: StoredItem[]; fiber_g: number | null; calcium_mg: number | null; vitamin_k_mcg: number | null },
+  categories: Category[],
+  opts: EstimateOptions = {},
+): Promise<ItemDetails[]> {
+  if (env.MOCK_ESTIMATE === "1") {
+    const n = meal.items.length;
+    return meal.items.map((i) => ({ food: i.name.toLowerCase(), category: "other", fiber_g: r1((meal.fiber_g ?? 0) / n), calcium_mg: r0((meal.calcium_mg ?? 0) / n), vitamin_k_mcg: r0((meal.vitamin_k_mcg ?? 0) / n) }));
+  }
+  const Details = z.object({
+    items: z.array(ItemBase.pick({ food: true, fiber_g: true, calcium_mg: true, vitamin_k_mcg: true }).extend({ category: categoryEnum(categories.map((c) => c.slug)) }))
+      .describe("One entry per listed item, in the same order"),
+  });
   const { effort = "low", ...clientOpts } = opts;
   const response = await client(env, clientOpts).beta.messages.parse({
     ...fallback(),
     model: model(env),
-    max_tokens: 4000,
-    system: "You estimate micronutrients for meals that were already logged. Use typical food-composition values for the listed items and portions, counting dairy, fortified foods, small-boned fish, leafy greens and natto. Give your single best estimate; never leave fields empty.",
-    output_config: { effort, format: betaZodOutputFormat(Micros) },
-    messages: [{ role: "user", content: `Meal: ${meal.title}\n${meal.note ? `User's note: ${meal.note}\n` : ""}Items (JSON): ${JSON.stringify(meal.items)}` }],
+    max_tokens: 8000,
+    system: `You add details to meals that were already logged. For each listed item give:
+- food: a short generic name used to group the same food across meals (lowercase, singular, no brand, size or cooking detail, e.g. 'ice cream', 'white rice', 'milk', 'chicken breast')
+- category: the closest allowed category
+- fiber_g, calcium_mg, vitamin_k_mcg for the item's portion, using typical food-composition values (count dairy, fortified foods, small-boned fish, leafy greens, seaweed and natto for calcium and vitamin K).
+The meal's existing totals were estimated earlier; split them across the items where they look right, and correct them where they clearly don't. Give your single best estimate; never leave fields empty.`,
+    output_config: { effort, format: betaZodOutputFormat(Details) },
+    messages: [{ role: "user", content: `Meal: ${meal.title}
+${meal.note ? `User's note: ${meal.note}\n` : ""}Existing meal totals: fiber ${meal.fiber_g ?? "unknown"} g, calcium ${meal.calcium_mg ?? "unknown"} mg, vitamin K ${meal.vitamin_k_mcg ?? "unknown"} µg
+Items (JSON): ${JSON.stringify(meal.items.map(({ name, portion, calories, protein_g, carbs_g, fat_g }) => ({ name, portion, calories, protein_g, carbs_g, fat_g })))}` }],
   });
-  if (response.stop_reason === "refusal") throw new Error("The model declined to estimate this meal");
+  if (response.stop_reason === "refusal") throw new Error("The model declined");
+  if (response.stop_reason === "max_tokens") throw new Error("The reply was cut off");
   const parsed = response.parsed_output;
-  if (!parsed) throw new Error(`Could not parse micronutrients (stop_reason: ${response.stop_reason})`);
-  return micros(parsed);
+  if (!parsed) throw new Error(`Could not parse item details (stop_reason: ${response.stop_reason})`);
+  if (parsed.items.length !== meal.items.length) throw new Error(`Got details for ${parsed.items.length} items, expected ${meal.items.length}`);
+  return parsed.items.map((d) => ({ ...d, food: d.food.trim().toLowerCase(), fiber_g: r1(d.fiber_g), calcium_mg: r0(d.calcium_mg), vitamin_k_mcg: r0(d.vitamin_k_mcg) }));
 }

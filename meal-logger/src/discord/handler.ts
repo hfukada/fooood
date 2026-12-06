@@ -92,7 +92,7 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
   const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: eatenAt.toISOString(), note, source: "discord" }, est, "logged from Discord");
   const { start, end } = localDayRange(localDate(eatenAt, zone), localDate(eatenAt, zone), zone);
   const day = totals(await listMeals(env, userId, start, end));
-  const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${macroLine(it)}`).join("\n");
+  const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${macroLine({ calories: it.calories, protein_g: it.protein_g, carbs_g: it.carbs_g, fat_g: it.fat_g })}`).join("\n");
   const text = [
     `**${est.title}**: ${macroLine(est)}`,
     items,
@@ -112,7 +112,7 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
 type Macros = { calories: number | null; protein_g: number | null; carbs_g: number | null; fat_g: number | null;
   fiber_g?: number | null; calcium_mg?: number | null; vitamin_k_mcg?: number | null };
 const r = (n: number | null) => Math.round(n ?? 0);
-/** Items only carry the four macros; meals and totals also show fiber, calcium and vitamin K. */
+/** Items are shown with the four macros only (to fit Discord's limit); meals and totals also show fiber, calcium and vitamin K. */
 function macroLine(m: Macros) {
   const extra = m.fiber_g === undefined ? "" :
     ` · Fiber ${r(m.fiber_g ?? null)}g · Ca ${m.calcium_mg == null ? "?" : r(m.calcium_mg)}mg · K ${m.vitamin_k_mcg == null ? "?" : r(m.vitamin_k_mcg)}µg`;

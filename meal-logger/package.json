@@ -9,7 +9,7 @@
     "typecheck": "tsc -p .",
     "test": "npm run db:migrate:local && vitest run --no-file-parallelism",
     "register-commands": "tsx scripts/register-commands.ts",
-    "backfill:nutrients": "tsx --env-file=.env.prod scripts/backfill-nutrients.ts",
+    "backfill:items": "tsx --env-file=.env.prod scripts/backfill-items.ts",
     "import:meals": "tsx --env-file=.env.prod scripts/import-meals.ts",
     "db:migrate:local": "wrangler d1 migrations apply meal-logger --local",
     "db:migrate": "wrangler d1 migrations apply meal-logger --remote"

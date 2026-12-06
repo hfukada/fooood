@@ -4,6 +4,8 @@ import type { Env } from "../env";
 import { model, tz } from "../env";
 import { estimateMeal, type EstimateOptions } from "../estimate";
 import { client, fallback, textOf } from "../llm";
+import { foodStats, GROUPS, parseFoodQuery } from "../foods";
+import { NUTRIENTS } from "../goals";
 import { applyEstimate, deleteMeal, type Editable, getMeal, insertMeal, listMeals, type MealRow, rowToEstimate, totals, updateMeal } from "../meals";
 import { localDate, localDateTime, localDayRange, parseLocalDateTime } from "../time";
 import { appendChat, loadChat } from "./history";
@@ -24,16 +26,32 @@ Rules:
 - Additions and removals belong to the meal being discussed. Use add_meal only when the user says it is a separate meal.
 - If it is unclear which meal they mean, list candidates and ask; do not guess when several meals fit.
 - Only delete a meal when the user clearly asks to.
+- For patterns ("top calcium sources this month", "how many calories from ice cream this week"), use food_stats. Items have a generic food name and a category; search matches either the food name or the item name. For per-meal item questions ("highest-calorie item in each meal"), use list_meals with include_items.
 - After a change, list the meal's items with portion and macros, then the meal totals including fiber, calcium (mg) and vitamin K (µg).
 - Keep replies short: Discord messages are capped at 2000 characters. Use plain text and simple bullet lists. Round calories to whole numbers and grams to whole grams.`;
 
 const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "list_meals",
-    description: "List the user's meals between two local dates (inclusive), with per-meal macros and the totals for the range.",
+    description: "List the user's meals between two local dates (inclusive), with per-meal macros and the totals for the range. include_items adds each meal's items (name, food, category, portion, nutrients).",
     input_schema: {
-      type: "object", additionalProperties: false, required: ["from_date", "to_date"],
-      properties: { from_date: { type: "string", description: "YYYY-MM-DD" }, to_date: { type: "string", description: "YYYY-MM-DD" } },
+      type: "object", additionalProperties: false, required: ["from_date", "to_date", "include_items"],
+      properties: { from_date: { type: "string", description: "YYYY-MM-DD" }, to_date: { type: "string", description: "YYYY-MM-DD" }, include_items: { type: "boolean" } },
+    },
+    strict: true,
+  },
+  {
+    name: "food_stats",
+    description: "Which foods or food categories contribute most of one nutrient between two local dates (inclusive), with each one's total and % share. With search, also the total and share for matching foods. Items without a value for the nutrient are counted in 'missing'.",
+    input_schema: {
+      type: "object", additionalProperties: false, required: ["from_date", "to_date", "nutrient", "group_by", "search", "limit"],
+      properties: {
+        from_date: { type: "string", description: "YYYY-MM-DD" }, to_date: { type: "string", description: "YYYY-MM-DD" },
+        nutrient: { type: "string", enum: [...NUTRIENTS] },
+        group_by: { type: "string", enum: [...GROUPS] },
+        search: { type: "string", description: "Food to look up, e.g. 'ice cream'; empty string for none" },
+        limit: { type: "integer", description: "How many top rows, 1-50" },
+      },
     },
     strict: true,
   },
@@ -152,7 +170,12 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
       const { start, end } = localDayRange(input.from_date, input.to_date, zone);
       const meals = await listMeals(env, userId, start, end);
       const t = totals(meals);
-      return { meals: meals.map((m) => view(m, zone)), totals: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v)])) };
+      return { meals: meals.map((m) => ({ ...view(m, zone), ...(input.include_items === true && { items: JSON.parse(m.items_json || "[]") }) })), totals: Object.fromEntries(Object.entries(t).map(([k, v]) => [k, Math.round(v)])) };
+    }
+    case "food_stats": {
+      if (!isDate(input.from_date) || !isDate(input.to_date)) throw new Error("Dates must be YYYY-MM-DD");
+      const { start, end } = localDayRange(input.from_date, input.to_date, zone);
+      return foodStats(env, userId, parseFoodQuery({ from: start, to: end, nutrient: input.nutrient, group: input.group_by, search: input.search, limit: input.limit }));
     }
     case "get_meal": {
       const m = await getMeal(env, userId, str(input.meal_id, "meal_id"));

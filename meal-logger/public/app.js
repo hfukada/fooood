@@ -42,7 +42,7 @@ function dayLabel(d) {
 }
 $("prevDay").onclick = () => { state.day = addDays(state.day, -1); load(); };
 $("nextDay").onclick = () => { state.day = addDays(state.day, 1); load(); };
-$("dayLabel").onclick = () => { state.day = startOfDay(new Date()); if ($("trends").hidden) load(); else showView("day"); };
+$("dayLabel").onclick = () => { state.day = startOfDay(new Date()); showView("day"); };
 
 async function load() {
   $("dayLabel").textContent = dayLabel(state.day);
@@ -270,23 +270,26 @@ function loadChartJs() {
   });
 }
 
-function showView(view) {
-  const isTrends = view === "trends";
-  $("dayView").hidden = isTrends; $("trends").hidden = !isTrends;
-  $("prevDay").hidden = isTrends; $("nextDay").hidden = isTrends;
-  $("toggleView").textContent = isTrends ? "Day" : "Trends";
-  $("toggleView").setAttribute("aria-pressed", String(isTrends));
-  history.replaceState(null, "", isTrends ? "#trends" : location.pathname);
-  if (isTrends) loadTrends(); else load();
+// Views: day (default), trends and foods. The 7/30/90-day range is shared by trends and foods.
+const VIEWS = { day: "dayView", trends: "trends", foods: "foods" };
+let view = "day";
+function showView(v) {
+  view = v;
+  for (const [name, id] of Object.entries(VIEWS)) $(id).hidden = name !== v;
+  $("prevDay").hidden = v !== "day"; $("nextDay").hidden = v !== "day";
+  for (const b of document.querySelectorAll(".views button")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
+  history.replaceState(null, "", v === "day" ? location.pathname : `#${v}`);
+  if (v === "trends") loadTrends(); else if (v === "foods") loadFoods(); else load();
 }
-$("toggleView").onclick = () => showView($("trends").hidden ? "trends" : "day");
-for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); loadTrends(); };
+for (const b of document.querySelectorAll(".views button")) b.onclick = () => showView(b.dataset.view);
+for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); showView(view); };
+const markRange = () => { for (const b of document.querySelectorAll(".ranges button")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === trends.days)); };
 
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 async function loadTrends() {
   $("dayLabel").textContent = `Last ${trends.days} days`;
-  for (const b of document.querySelectorAll(".ranges button")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === trends.days));
+  markRange();
   const end = addDays(startOfDay(new Date()), 1);
   // 6 extra days so the 7-day average is complete from the first day shown.
   const from = addDays(end, -trends.days - 6);
@@ -380,10 +383,57 @@ function renderTrends() {
 // Chart colors come from CSS variables, so redraw when the system theme flips.
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderTrends);
 
+// ---------- Foods: top contributors per nutrient ----------
+const foods = { group: "food", seq: 0 };
+$("foodNutrient").innerHTML = METRICS.map((m) => `<option value="${m.key}">${m.label}</option>`).join("");
+$("foodNutrient").onchange = () => loadFoods();
+for (const b of document.querySelectorAll(".seg button")) b.onclick = () => {
+  foods.group = b.dataset.group;
+  for (const x of document.querySelectorAll(".seg button")) x.setAttribute("aria-pressed", String(x === b));
+  loadFoods();
+};
+let searchTimer;
+$("foodSearch").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadFoods, 300); };
+const fmt = (n) => (n == null ? "–" : r(n).toLocaleString());
+
+async function loadFoods() {
+  $("dayLabel").textContent = `Last ${trends.days} days`;
+  markRange();
+  const m = METRICS.find((x) => x.key === $("foodNutrient").value);
+  const search = $("foodSearch").value.trim();
+  const end = addDays(startOfDay(new Date()), 1), from = addDays(end, -trends.days);
+  const qs = new URLSearchParams({ from: from.toISOString(), to: end.toISOString(), nutrient: m.key, group: foods.group, search, limit: "15" });
+  const seq = ++foods.seq; // drop replies that arrive after a newer request
+  $("foodStatus").textContent = "Loading…"; $("foodStatus").classList.remove("error");
+  let d;
+  try { d = await api(`/api/foods?${qs}`); }
+  catch (e) { if (seq === foods.seq) { $("foodStatus").textContent = e.message; $("foodStatus").classList.add("error"); } return; }
+  if (seq !== foods.seq) return;
+  $("foodStatus").textContent = "";
+  const unit = m.unit, of = `${m.label.toLowerCase()}`;
+
+  const match = $("foodMatch");
+  match.hidden = !d.matched;
+  if (d.matched) {
+    match.innerHTML = d.matched.items === 0 ? `Nothing matching “${escapeHtml(search)}” in the last ${trends.days} days.` :
+      `<b>${fmt(d.matched.value)} ${unit}</b> from “${escapeHtml(search)}” · ${d.matched.share ?? "–"}% of ${of}
+       <div class="muted">${d.matched.items} item${d.matched.items === 1 ? "" : "s"} in ${d.matched.meals} meal${d.matched.meals === 1 ? "" : "s"} over ${trends.days} days · about ${fmt(d.matched.value / trends.days)} ${unit}/day</div>`;
+  }
+  $("foodTitle").textContent = `${search ? "Matching" : "Top"} ${foods.group === "food" ? "foods" : "categories"} for ${of}` +
+    (d.total != null ? ` (total ${fmt(d.total)} ${unit})` : "");
+  const max = Math.max(...d.rows.map((x) => x.value ?? 0)) || 1;
+  $("foodRows").innerHTML = d.rows.length === 0 ? `<p class="muted" style="grid-column:1/-1">Nothing logged in this range.</p>` : d.rows.map((x) => `
+    <div class="name" title="${escapeHtml(x.label)}">${escapeHtml(x.label)}<small>${foods.group === "food" ? `${escapeHtml(x.category_label)} · ` : ""}${x.items}× in ${x.meals} meal${x.meals === 1 ? "" : "s"}</small></div>
+    <div class="track"><div class="fill ${m.color.slice(2)}" style="width:${((x.value ?? 0) / max) * 100}%"></div></div>
+    <div class="val">${fmt(x.value)} ${unit} <small>${x.share == null ? "" : `${x.share}%`}</small></div>`).join("");
+  $("foodNote").textContent = d.missing ? `${d.missing} of ${d.items} items were logged before per-item ${of} and are not counted.` : "";
+}
+
 function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 (async () => {
   try { state.user = await api("/api/me"); }
   catch (e) { $("summary").innerHTML = `<p class="status error">${escapeHtml(e.message)}</p>`; return; }
-  if (location.hash === "#trends") showView("trends"); else load();
+  const v = location.hash.slice(1);
+  showView(Object.hasOwn(VIEWS, v) ? v : "day");
 })();
