@@ -51,11 +51,11 @@ function consentPage(d: ConsentDescription, handle: string, email: string) {
   return `<h1>Allow ${name} to use your meal log?</h1>
 <p>Signed in as <strong>${escape(email)}</strong>.</p>
 <p>${name} will be able to read your meals, daily totals, My foods, goals and profile.</p>
-<p><label><input type="checkbox" name="write" value="1" checked> Also let it log, edit and delete meals, change My foods and change your goals and profile.</label></p>
 <p>${origin} Access will be sent to <strong>${escape(d.redirectHost)}</strong>.</p>
 ${d.redirectIsLoopback ? "<p><strong>This sends access to an app on your computer.</strong> Continue only if you just started connecting from it.</p>" : ""}
 <form method="post">
   <input type="hidden" name="handle" value="${escape(handle)}">
+  <p><label><input type="checkbox" name="write" value="1" checked> Also let it log, edit and delete meals, change My foods and change your goals and profile.</label></p>
   <button name="decision" value="approve">Allow</button><button name="decision" value="deny">Deny</button>
 </form>`;
 }

@@ -67,6 +67,8 @@ async function connect(email: string, write = true): Promise<string> {
   expect(body).toContain("Test &#60;b&#62;agent&#60;/b&#62;"); // client-chosen name is escaped
   expect(body).toContain("client.test");
   const handle = body.match(/name="handle" value="([^"]+)"/)![1];
+  // Only fields inside the <form> are submitted: the write checkbox must be one of them.
+  expect(body.match(/<form[\s\S]*<\/form>/)![0]).toMatch(/<input type="checkbox" name="write" value="1" checked>/);
 
   const approve = await call("/oauth/authorize", {
     method: "POST",
