@@ -152,7 +152,7 @@ function mockEstimate(input: EstimateInput): EstimateResult {
     ...normalize({
       title: input.previous?.title || "Grilled chicken, rice and broccoli",
       items: [
-        { name: "Grilled chicken breast", food: "chicken breast", category: "poultry", portion: `${150 * k} g`, calories: 248 * k, protein_g: 46 * k, carbs_g: 0, fat_g: 5.4 * k,
+        { name: "Grilled chicken breast", food: "chicken breast", category: "meat", portion: `${150 * k} g`, calories: 248 * k, protein_g: 46 * k, carbs_g: 0, fat_g: 5.4 * k,
           fiber_g: 0, calcium_mg: 10 * k, vitamin_k_mcg: 0 },
         { name: "White rice", food: "white rice", category: "grains", portion: `${1 * k} cup`, calories: 205 * k, protein_g: 4.3 * k, carbs_g: 45 * k, fat_g: 0.4 * k,
           fiber_g: 0.6 * k, calcium_mg: 10 * k, vitamin_k_mcg: 0 },

@@ -343,21 +343,21 @@ function loadChartJs() {
   });
 }
 
-// Views: feed (default), trends and foods. The 7/30/90-day range is shared by trends and foods.
-const VIEWS = { feed: "feed", trends: "trends", foods: "foods", explore: "explore" };
+// Views: feed (default), trends and breakdowns.
+const VIEWS = { feed: "feed", trends: "trends", breakdowns: "explore" }; // view name -> <main> id
 let view = "feed";
 function showView(v) {
   view = v;
   for (const [name, id] of Object.entries(VIEWS)) $(id).hidden = name !== v;
   for (const b of document.querySelectorAll(".views button")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
   history.replaceState(null, "", v === "feed" ? location.pathname : `#${v}`);
-  if (v === "trends") loadTrends(); else if (v === "foods") loadFoods();
-  else if (v === "explore") { explore.key = ""; loadExplore(); } // refetch on entry so new meals show
+  if (v === "trends") loadTrends();
+  else if (v === "breakdowns") { explore.key = ""; loadExplore(); } // refetch on entry so new meals show
   else if (!feed.today) initFeed(); // first visit; afterwards the loaded feed is kept
   else { feed.label = ""; syncHeader(); if (!feed.loading) loadMore(); }
 }
 for (const b of document.querySelectorAll(".views button")) b.onclick = () => showView(b.dataset.view);
-for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); showView(view); };
+for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); loadTrends(); };
 const markRange = () => { for (const b of document.querySelectorAll(".ranges button")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === trends.days)); };
 
 async function loadTrends() {
@@ -454,55 +454,11 @@ function renderTrends() {
     <tbody>${[...shown].reverse().map((x) => `<tr><td>${x.day}</td>${METRICS.map((m) => `<td>${cell(x, m.key)}</td>`).join("")}</tr>`).join("")}</tbody>`;
 }
 // Chart colors come from CSS variables, so redraw when the system theme flips.
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { renderTrends(); if (view === "explore") renderExplore(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { renderTrends(); if (view === "breakdowns") renderExplore(); });
 
-// ---------- Foods: top contributors per nutrient ----------
-const foods = { group: "food", seq: 0 };
-$("foodNutrient").innerHTML = METRICS.map((m) => `<option value="${m.key}">${m.label}</option>`).join("");
-$("foodNutrient").onchange = () => loadFoods();
-for (const b of document.querySelectorAll("#foods .seg button")) b.onclick = () => {
-  foods.group = b.dataset.group;
-  for (const x of document.querySelectorAll("#foods .seg button")) x.setAttribute("aria-pressed", String(x === b));
-  loadFoods();
-};
-let searchTimer;
-$("foodSearch").oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadFoods, 300); };
 const fmt = (n) => (n == null ? "–" : r(n).toLocaleString());
 
-async function loadFoods() {
-  $("dayLabel").textContent = `Last ${trends.days} days`;
-  markRange();
-  const m = METRICS.find((x) => x.key === $("foodNutrient").value);
-  const search = $("foodSearch").value.trim();
-  const end = addDays(startOfDay(new Date()), 1), from = addDays(end, -trends.days);
-  const qs = new URLSearchParams({ from: from.toISOString(), to: end.toISOString(), nutrient: m.key, group: foods.group, search, limit: "15" });
-  const seq = ++foods.seq; // drop replies that arrive after a newer request
-  $("foodStatus").textContent = "Loading…"; $("foodStatus").classList.remove("error");
-  let d;
-  try { d = await api(`/api/foods?${qs}`); }
-  catch (e) { if (seq === foods.seq) { $("foodStatus").textContent = e.message; $("foodStatus").classList.add("error"); } return; }
-  if (seq !== foods.seq) return;
-  $("foodStatus").textContent = "";
-  const unit = m.unit, of = `${m.label.toLowerCase()}`;
-
-  const match = $("foodMatch");
-  match.hidden = !d.matched;
-  if (d.matched) {
-    match.innerHTML = d.matched.items === 0 ? `Nothing matching “${escapeHtml(search)}” in the last ${trends.days} days.` :
-      `<b>${fmt(d.matched.value)} ${unit}</b> from “${escapeHtml(search)}” · ${d.matched.share ?? "–"}% of ${of}
-       <div class="muted">${d.matched.items} item${d.matched.items === 1 ? "" : "s"} in ${d.matched.meals} meal${d.matched.meals === 1 ? "" : "s"} over ${trends.days} days · about ${fmt(d.matched.value / trends.days)} ${unit}/day</div>`;
-  }
-  $("foodTitle").textContent = `${search ? "Matching" : "Top"} ${foods.group === "food" ? "foods" : "categories"} for ${of}` +
-    (d.total != null ? ` (total ${fmt(d.total)} ${unit})` : "");
-  const max = Math.max(...d.rows.map((x) => x.value ?? 0)) || 1;
-  $("foodRows").innerHTML = d.rows.length === 0 ? `<p class="muted" style="grid-column:1/-1">Nothing logged in this range.</p>` : d.rows.map((x) => `
-    <div class="name" title="${escapeHtml(x.label)}">${escapeHtml(x.label)}<small>${foods.group === "food" ? `${escapeHtml(x.category_label)} · ` : ""}${x.items}× in ${x.meals} meal${x.meals === 1 ? "" : "s"}</small></div>
-    <div class="track"><div class="fill ${m.color.slice(2)}" style="width:${((x.value ?? 0) / max) * 100}%"></div></div>
-    <div class="val">${fmt(x.value)} ${unit} <small>${x.share == null ? "" : `${x.share}%`}</small></div>`).join("");
-  $("foodNote").textContent = d.missing ? `${d.missing} of ${d.items} items were logged before per-item ${of} and are not counted.` : "";
-}
-
-// ---------- Explore: filter, group and aggregate meals in the browser ----------
+// ---------- Breakdowns (#breakdowns): filter, group and aggregate meals in the browser ----------
 // The server sends every meal and item in the date range; everything else (filters, grouping, sum/avg) happens here.
 const SLOTS = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["afternoon", "Afternoon"], ["dinner", "Dinner"], ["late", "Late night"]];
 const slotOf = (d) => { const h = d.getHours(); return h >= 5 && h < 11 ? "breakfast" : h >= 11 && h < 15 ? "lunch" : h >= 15 && h < 17 ? "afternoon" : h >= 17 && h < 22 ? "dinner" : "late"; };

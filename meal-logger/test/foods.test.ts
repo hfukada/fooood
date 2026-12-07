@@ -42,7 +42,7 @@ describe("/api/foods", () => {
     const a = await log("lunch", "2026-12-02T12:00:00.000Z");
     await log("dinner", "2026-12-03T19:00:00.000Z");
     userId = a.user_id;
-    expect(a.items[0]).toMatchObject({ food: "chicken breast", category: "poultry", calcium_mg: 10 });
+    expect(a.items[0]).toMatchObject({ food: "chicken breast", category: "meat", calcium_mg: 10 });
     expect(a).toMatchObject({ fiber_g: 5, calcium_mg: 80, vitamin_k_mcg: 95 });
     // Logged before per-item details: no food, category or calcium on the item.
     await env.DB.prepare("INSERT INTO meals (id, user_id, eaten_at, calories, items_json) VALUES ('old', ?, '2026-12-04T08:00:00.000Z', 300, ?)")
@@ -59,7 +59,7 @@ describe("/api/foods", () => {
 
     const cats = await (await foods({ group: "category" })).json<any>();
     expect(cats.total).toBe(1316);
-    expect(cats.rows.map((r: any) => [r.label, r.value])).toEqual([["Poultry", 496], ["Rice, grains & noodles", 410], ["Uncategorized", 300], ["Vegetables", 110]]);
+    expect(cats.rows.map((r: any) => [r.label, r.value])).toEqual([["Meat & poultry", 496], ["Rice, grains & noodles", 410], ["Uncategorized", 300], ["Vegetables", 110]]);
 
     // Search matches the item name when there is no generic food name; % and _ are literal.
     const ice = await (await foods({ search: "ICE CREAM" })).json<any>();

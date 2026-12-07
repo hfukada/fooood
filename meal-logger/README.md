@@ -11,7 +11,7 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 - Daily summary with progress bars against per-user goal ranges (calories, macros, fiber, calcium, vitamin K), previous/next day navigation, logging to past days.
 - Settings: weight, height, age, sex, training hours/week and an optional target weight calculate a low/high range per nutrient (`src/goals.ts`: Mifflin-St Jeor, IOC/ACSM sports guidance, US DRIs). Every number stays editable before saving.
 - Trends view: one chart per nutrient over 7/30/90 days with daily bars, a 7-day average and the goal line, plus a table view. Chart.js 4.6.2 is loaded from jsDelivr (with an integrity hash) only when Trends is opened.
-- Foods view: top contributing foods or categories for any nutrient over 7/30/90 days, with each one's share, and a lookup ("ice cream") that gives that food's total, share and daily average (`GET /api/foods`, `src/foods.ts`).
+- Breakdowns view: any nutrient over a date range, summed or averaged per logged day, by day/week/month or in total, grouped by category, food, time of day or weekday, with filters on each (`GET /api/explore`; the work happens in `public/app.js`). `GET /api/foods` (`src/foods.ts`) remains for the Discord bot and API use.
 - Installable to the phone home screen (web manifest), light and dark themes.
 - Every change to a meal (web or Discord) is recorded in `meal_edits` with before/after JSON and a reason.
 

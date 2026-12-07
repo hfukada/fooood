@@ -67,6 +67,8 @@ details.summary[open] .count::after { content: " ▴"; }
 .bar span:last-child { text-align: right; white-space: nowrap; }
 .meal-main { flex: 1; min-width: 0; }
 .meal-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Expanded card: show the full title instead of the one-line ellipsis. */
+.meal:has(> .meal-body:not([hidden])) .meal-title { white-space: normal; overflow-wrap: anywhere; }
 .meal-sub { font-size: .85rem; color: var(--muted); }
 .meal-kcal { font-weight: 700; white-space: nowrap; }
 .meal-body { padding: 0 12px 12px; }
@@ -98,7 +100,7 @@ dialog button { padding: 10px 14px; border-radius: 10px; border: 1px solid var(-
 .top { flex-wrap: wrap; }
 .views { display: flex; gap: 6px; width: 100%; }
 .views button { flex: 1; }
-.views button[aria-pressed="true"], .ranges button[aria-pressed="true"], .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.views button[aria-pressed="true"], .ranges button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
 /* Trends */
 .ranges { display: flex; gap: 8px; margin-top: 4px; }
@@ -120,12 +122,9 @@ select { font: inherit; width: 100%; padding: 10px; border: 1px solid var(--line
 .goal-table .basis { display: block; font-size: .75rem; color: var(--muted); }
 
 /* Foods */
-.food-controls { display: grid; gap: 10px; }
-.food-controls label { font-size: .85rem; color: var(--muted); display: grid; gap: 4px; }
 .seg { display: flex; gap: 6px; }
 .seg button { flex: 1; }
 .food-title { margin: 0 0 8px; font-size: 1rem; }
-.food-match b { font-size: 1.4rem; }
 /* Same three-column grid as the summary bars: label, track, value. */
 .food-rows { display: grid; grid-template-columns: minmax(80px, 34%) minmax(50px, 1fr) auto; align-items: center; gap: 8px; font-size: .9rem; }
 .food-rows .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -134,7 +133,6 @@ select { font: inherit; width: 100%; padding: 10px; border: 1px solid var(--line
 .food-rows .val small { color: var(--muted); }
 .food-note { font-size: .85rem; margin: 10px 0 0; }
 .food-rows .name small { overflow: hidden; text-overflow: ellipsis; }
-.food-controls select { color: var(--text); }
 
 /* Explore */
 .x-bar { display: flex; gap: 8px; margin-top: 10px; }
