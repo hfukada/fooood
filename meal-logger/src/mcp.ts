@@ -1,26 +1,52 @@
-// Read-only MCP server at /mcp (Streamable HTTP, stateless). src/oauth.ts checks the bearer token first;
-// ctx.props says whose data this is, so every tool reads only that user's rows.
+// MCP server at /mcp (Streamable HTTP, stateless). src/oauth.ts checks the bearer token first;
+// ctx.props says whose data this is, so every tool touches only that user's rows.
+// Read tools cover the stats; write tools (only for grants with the "write" scope) do what the web API does, through src/actions.ts.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/cfworker-provider.js";
 import * as z from "zod";
+import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { mayUse } from "./auth";
 import { type Env, tz, type User } from "./env";
+import { IMAGE_TYPES, MAX_IMAGE_BYTES } from "./estimate";
 import { foodStats, GROUPS, loadCategories, parseFoodQuery } from "./foods";
-import { InputError, NUTRIENTS } from "./goals";
-import { dailyTotals, dayRange, MAX_DAYS, mealsInRange, summarize, userGoals } from "./stats";
-import { localDate } from "./time";
+import { InputError, NUTRIENTS, parseGoals, parseProfile, suggestGoals } from "./goals";
+import { deleteMeal, editItem, getMeal, parseItemEdit } from "./meals";
+import { deleteMyFood, listMyFoods, parseMyFood, saveMyFood } from "./myfoods";
+import { dailyTotals, dayRange, MAX_DAYS, mealsInRange, mealView, summarize, userGoals } from "./stats";
+import { localDate, parseLocalDateTime } from "./time";
 
 /** What src/oauth.ts stores in each grant. */
 export interface McpProps {
   userId: string;
   email: string;
+  /** Granted the "write" scope. Grants made before write tools existed lack it and stay read-only. */
+  write?: boolean;
 }
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Local date, YYYY-MM-DD");
 const range = { from: date.describe("First local date, YYYY-MM-DD"), to: date.describe("Last local date (inclusive), YYYY-MM-DD") };
 const nutrient = z.enum(NUTRIENTS);
 const readOnly = { readOnlyHint: true, openWorldHint: false } as const;
+/** Adds something new. */
+const additive = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } as const;
+/** Changes or removes what is there; repeating the same call changes nothing more. History is kept in meal_edits for meals. */
+const overwrite = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } as const;
+
+const id = z.string().min(1).max(100);
+const nutrientArgs = (desc: string) =>
+  Object.fromEntries(NUTRIENTS.map((k) => [k, z.number().min(0).max(100000).nullable().optional().describe(desc)])) as
+    Record<(typeof NUTRIENTS)[number], z.ZodOptional<z.ZodNullable<z.ZodNumber>>>;
+const profileShape = {
+  weight_kg: z.number().nullable().optional(),
+  height_cm: z.number().nullable().optional(),
+  age: z.number().nullable().optional(),
+  sex: z.enum(["male", "female"]).nullable().optional(),
+  training_hours_week: z.number().nullable().optional(),
+  target_weight_kg: z.number().nullable().optional(),
+};
+const rangeArg = z.object({ min: z.number().min(0).nullable(), max: z.number().min(0).nullable() });
+const notFound = (what: string) => new InputError(`No ${what} with that id`);
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 
@@ -34,7 +60,7 @@ const tool = <A>(fn: (args: A) => Promise<unknown>) => async (args: A) => {
   }
 };
 
-export function buildServer(env: Env, user: User): McpServer {
+export function buildServer(env: Env, user: User, canWrite = false): McpServer {
   const zone = tz(env);
   const server = new McpServer(
     { name: "fooood", version: "1.0.0" },
@@ -43,7 +69,11 @@ export function buildServer(env: Env, user: User): McpServer {
       instructions:
         `Meal log for ${user.email}: calories and nutrients estimated per meal, with per-item foods and categories. ` +
         `Dates are local dates in ${zone}. Call get_profile first for today's date, goals and the category list. ` +
-        `Ranges cover at most ${MAX_DAYS} days. Averages are per logged day (days with at least one meal).`,
+        `Ranges cover at most ${MAX_DAYS} days. Averages are per logged day (days with at least one meal).` +
+        (canWrite
+          ? " You can also log, revise, edit and delete meals, manage My foods (exact per-unit nutrition the estimator uses) and change goals. " +
+            "Find meal ids and item indexes with list_meals or get_meal."
+          : " This connection is read-only."),
     },
   );
 
@@ -100,7 +130,175 @@ export function buildServer(env: Env, user: User): McpServer {
     annotations: readOnly,
   }, tool(async ({ from, to, limit }) => ({ meals: await mealsInRange(env, user.id, from, to, limit, zone) })));
 
+  server.registerTool("get_meal", {
+    title: "Get meal",
+    description: "One meal by id, with nutrient totals and per-item foods, portions and categories. An item's index is its position in items.",
+    inputSchema: { id },
+    annotations: readOnly,
+  }, tool(async ({ id }) => {
+    const m = await getMeal(env, user.id, id);
+    if (!m) throw notFound("meal");
+    return mealView(m, zone);
+  }));
+
+  server.registerTool("list_my_foods", {
+    title: "My foods",
+    description: "The user's My foods library: foods they eat often, with exact nutrition per unit. Estimates match items against it.",
+    annotations: readOnly,
+  }, tool(async () => ({ foods: await listMyFoods(env, user.id) })));
+
+  server.registerTool("suggest_goals", {
+    title: "Suggest goals",
+    description: "Suggested daily ranges per nutrient for a body and training profile, with how each was derived. Saves nothing. " +
+      "Omit profile to use the saved one. Needs weight, height, age and sex.",
+    inputSchema: { profile: z.object(profileShape).optional() },
+    annotations: readOnly,
+  }, tool(async ({ profile }) => suggestGoals(parseProfile(profile ?? (user.profile_json ? JSON.parse(user.profile_json) : {})))));
+
+  if (!canWrite) return server;
+
+  server.registerTool("log_meal", {
+    title: "Log meal",
+    description: "Log a meal from a description and/or a photo. Claude estimates the foods and nutrients (matching My foods) and saves it. " +
+      "Returns the saved meal and the estimator's notes.",
+    inputSchema: {
+      note: z.string().max(2000).optional().describe("What was eaten, e.g. \"2 slices of shokupan with butter, black coffee\""),
+      image_base64: z.string().optional().describe("Photo of the meal, base64 (at most 5 MB decoded)"),
+      media_type: z.enum(IMAGE_TYPES).optional().describe("The photo's type; defaults to image/jpeg"),
+      eaten_at: z.string().optional().describe(`When it was eaten: local time YYYY-MM-DDTHH:MM in ${zone}, or ISO 8601 with an offset. Defaults to now.`),
+    },
+    annotations: additive,
+  }, tool(async ({ note, image_base64, media_type, eaten_at }) => {
+    if (image_base64 && image_base64.length * 0.75 > MAX_IMAGE_BYTES) throw new InputError("Photo is larger than 5 MB");
+    const r = await logMeal(env, user.id, {
+      imageBase64: image_base64 || undefined, mediaType: image_base64 ? media_type ?? "image/jpeg" : undefined,
+      note: note?.trim() || null, eatenAt: eatenAt(eaten_at, zone), source: "mcp",
+    });
+    return { meal: mealView(r.row, zone), notes: r.notes };
+  }));
+
+  server.registerTool("revise_meal", {
+    title: "Revise meal",
+    description: "Re-estimate a meal from a plain-language correction (\"half portion\", \"no rice, add an egg\"). " +
+      "Keeps what the correction doesn't dispute. Replaces the meal's items and totals.",
+    inputSchema: { id, correction: z.string().min(1).max(2000) },
+    annotations: { ...overwrite, idempotentHint: false },
+  }, tool(async ({ id, correction }) => {
+    const r = await reviseMeal(env, user.id, id, correction, "mcp");
+    if (!r) throw notFound("meal");
+    return { meal: mealView(r.row, zone), notes: r.notes };
+  }));
+
+  server.registerTool("update_meal", {
+    title: "Update meal",
+    description: "Set a meal's title, note, time or nutrient totals by hand. Only the fields given change. " +
+      "Changing a total does not change the items; to fix one food use edit_meal_item.",
+    inputSchema: {
+      id,
+      title: z.string().max(200).nullable().optional(),
+      note: z.string().max(2000).nullable().optional(),
+      eaten_at: z.string().optional().describe(`Local time YYYY-MM-DDTHH:MM in ${zone}, or ISO 8601 with an offset`),
+      ...nutrientArgs("New meal total"),
+    },
+    annotations: overwrite,
+  }, tool(async ({ id, eaten_at, ...rest }) => {
+    const body = { ...rest, ...(eaten_at !== undefined && { eaten_at: eatenAt(eaten_at, zone) }) };
+    const row = await patchMeal(env, user.id, id, body, "mcp");
+    if (!row) throw notFound("meal");
+    return mealView(row, zone);
+  }));
+
+  server.registerTool("edit_meal_item", {
+    title: "Edit meal item",
+    description: "Replace one item of a meal with hand-set values; the meal totals move by the item's change. " +
+      "Nutrients left out or null keep their current value. library: keep (same My foods entry, only the amount changed), " +
+      "drop (numbers set by hand, unlink from My foods), save (also save to My foods as values / units per my_food_unit; updates the entry with the same name).",
+    inputSchema: {
+      id,
+      index: z.number().int().min(0).describe("The item's position in the meal's items, from 0"),
+      name: z.string().min(1).max(200),
+      portion: z.string().max(200).default(""),
+      units: z.number().gt(0).max(10000).default(1).describe("How many units the item is"),
+      library: z.enum(["keep", "drop", "save"]).default("drop"),
+      my_food_unit: z.string().max(200).optional().describe("What one unit is, e.g. \"1 slice\"; required for library=save"),
+      ...nutrientArgs("The item's new value"),
+    },
+    annotations: overwrite,
+  }, tool(async ({ id, index, ...edit }) => {
+    const slugs = (await loadCategories(env)).map((c) => c.slug);
+    const r = await editItem(env, user.id, id, index, parseItemEdit(edit), slugs, "mcp");
+    if (!r) throw new InputError("No meal with that id, or no item at that index");
+    return { meal: mealView(r.row, zone), my_food: r.saved };
+  }));
+
+  server.registerTool("delete_meal", {
+    title: "Delete meal",
+    description: "Delete a meal. It stays in the edit history but leaves every total and list.",
+    inputSchema: { id },
+    annotations: overwrite,
+  }, tool(async ({ id }) => {
+    if (!(await deleteMeal(env, user.id, id, { reason: "deleted from mcp", source: "mcp" }))) throw notFound("meal");
+    return { deleted: id };
+  }));
+
+  server.registerTool("save_my_food", {
+    title: "Save My food",
+    description: "Add a food to My foods, or replace one when id is given. Nutrients are per unit; left out means 0. " +
+      "category is one of get_profile's categories (default other); food is the generic name used to group it (default: name).",
+    inputSchema: {
+      id: id.optional().describe("Entry to replace; omit to add"),
+      name: z.string().min(1).max(200),
+      unit: z.string().min(1).max(200).describe("What one unit is, e.g. \"1 slice (6-slice loaf)\""),
+      aliases: z.string().max(200).optional().describe("Other names, comma-separated"),
+      food: z.string().max(200).optional(),
+      category: z.string().max(100).optional(),
+      ...(Object.fromEntries(NUTRIENTS.map((k) => [k, z.number().min(0).max(10000).optional()])) as Record<(typeof NUTRIENTS)[number], z.ZodOptional<z.ZodNumber>>),
+    },
+    annotations: { ...overwrite, idempotentHint: false },
+  }, tool(async ({ id, ...f }) => {
+    const slugs = (await loadCategories(env)).map((c) => c.slug);
+    const saved = await saveMyFood(env, user.id, parseMyFood(f, slugs), id);
+    if (!saved) throw notFound("My foods entry");
+    return saved;
+  }));
+
+  server.registerTool("delete_my_food", {
+    title: "Delete My food",
+    description: "Remove a food from My foods. Meals already logged keep their numbers.",
+    inputSchema: { id },
+    annotations: overwrite,
+  }, tool(async ({ id }) => {
+    if (!(await deleteMyFood(env, user.id, id))) throw notFound("My foods entry");
+    return { deleted: id };
+  }));
+
+  server.registerTool("update_settings", {
+    title: "Update profile and goals",
+    description: "Change the profile and/or daily goal ranges. Only what is given changes: profile fields merge into the saved profile, " +
+      "and goals merge per nutrient ({min, max}, either may be null; both null removes that goal). Returns the saved profile and goals.",
+    inputSchema: {
+      profile: z.object(profileShape).optional(),
+      goals: z.object(Object.fromEntries(NUTRIENTS.map((k) => [k, rangeArg.optional()])) as Record<(typeof NUTRIENTS)[number], z.ZodOptional<typeof rangeArg>>).optional(),
+    },
+    annotations: overwrite,
+  }, tool(async ({ profile, goals }) => {
+    const saved = await saveSettings(
+      env, user.id,
+      parseProfile({ ...(user.profile_json ? JSON.parse(user.profile_json) : {}), ...profile }),
+      parseGoals({ ...userGoals(user), ...goals }),
+    );
+    return { profile: saved.profile_json ? JSON.parse(saved.profile_json) : null, goals: userGoals(saved) };
+  }));
+
   return server;
+}
+
+/** An agent's time (local YYYY-MM-DDTHH:MM or ISO with offset) as a UTC ISO string; now when not given. Throws InputError. */
+function eatenAt(value: string | undefined, zone: string): string {
+  if (!value) return new Date().toISOString();
+  const d = parseLocalDateTime(value, zone);
+  if (!d) throw new InputError(`eaten_at must be YYYY-MM-DDTHH:MM (${zone}) or ISO 8601 with an offset`);
+  return d.toISOString();
 }
 
 /** apiHandler for /mcp. A new server per request: no MCP sessions, nothing kept between requests. */
@@ -110,7 +308,7 @@ export const mcpHandler = {
     const user = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(props.userId).first<User>();
     // Checked on every request, so removing an email from ALLOWED_EMAILS cuts off its tokens too.
     if (!user || !mayUse(user.email, env)) return Response.json({ error: "This account is not allowed" }, { status: 403 });
-    const server = buildServer(env, user);
+    const server = buildServer(env, user, props.write === true);
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(request);

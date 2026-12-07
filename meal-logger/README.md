@@ -23,7 +23,8 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 src/index.ts         Hono routes (/api/*, /auth/*) and the Discord endpoint (/discord/interactions); the default export wraps it in OAuthProvider
 src/auth.ts          Sign in with Google, session cookie, email allowlist, user rows
 src/oauth.ts         OAuth 2.1 for the MCP server: provider setup and the /oauth/authorize consent page
-src/mcp.ts           Read-only MCP server at /mcp (tools over src/stats.ts and src/foods.ts)
+src/mcp.ts           MCP server at /mcp: read tools over src/stats.ts and src/foods.ts, write tools over src/actions.ts
+src/actions.ts       Write actions shared by the web API and the MCP server (log, revise, edit meals; save settings)
 src/stats.ts         Daily totals, period summaries and meal lists over local dates
 src/estimate.ts      estimateMeal(): Claude vision + structured output
 src/llm.ts           Anthropic client and refusal-fallback settings
@@ -96,7 +97,9 @@ Locally, `.env` sets `GOOGLE_CLIENT_ID=` (empty) and `DEV_USER_EMAIL` stands in 
 
 ## MCP server (for other agents)
 
-`https://fooood.oog.fukada.us/mcp` is a remote MCP server (Streamable HTTP) that lets an agent read one user's data. Its tools are all read-only:
+`https://fooood.oog.fukada.us/mcp` is a remote MCP server (Streamable HTTP) that lets an agent read and change one user's data. Anything the web API does, a tool does too.
+
+Read tools (every grant):
 
 | Tool | Returns |
 |---|---|
@@ -105,13 +108,31 @@ Locally, `.env` sets `GOOGLE_CLIENT_ID=` (empty) and `DEV_USER_EMAIL` stands in 
 | `period_summary(from, to)` | Days logged; per nutrient the total, average per logged day, and days below, within or above the goal |
 | `top_foods(from, to, nutrient, group, search, limit)` | Top foods or categories for one nutrient, with shares (same query as the Discord bot) |
 | `list_meals(from, to, limit)` | Meals with per-item foods, portions and categories |
+| `get_meal(id)` | One meal; an item's index is its position in `items` |
+| `list_my_foods` | The My foods library |
+| `suggest_goals(profile?)` | Suggested goal ranges for a profile (saved one by default); saves nothing |
+
+Write tools (only when the user ticks "Also let it log, edit and delete…" on the consent page; it's ticked by default):
+
+| Tool | Does | Same as |
+|---|---|---|
+| `log_meal(note?, image_base64?, media_type?, eaten_at?)` | Estimate and save a meal | `POST /api/meals` |
+| `revise_meal(id, correction)` | Re-estimate from a correction | `POST /api/meals/:id/revise` |
+| `update_meal(id, title?, note?, eaten_at?, <nutrients>?)` | Set fields by hand | `PATCH /api/meals/:id` |
+| `edit_meal_item(id, index, name, portion, units, library, my_food_unit?, <nutrients>?)` | Hand-edit one item; totals follow | `PUT /api/meals/:id/items/:index` |
+| `delete_meal(id)` | Delete a meal | `DELETE /api/meals/:id` |
+| `save_my_food(id?, name, unit, …)` | Add or replace a My foods entry | `POST`/`PUT /api/my-foods` |
+| `delete_my_food(id)` | Remove a My foods entry | `DELETE /api/my-foods/:id` |
+| `update_settings(profile?, goals?)` | Merge profile fields and per-nutrient goals | `PUT /api/me/settings` |
+
+Changes made through MCP are recorded in `meal_edits` with source `mcp`. `eaten_at` takes local `YYYY-MM-DDTHH:MM` or ISO 8601 with an offset.
 
 Dates are local dates in `TIMEZONE`; one call covers at most 366 days.
 
 Access is OAuth 2.1 (`@cloudflare/workers-oauth-provider`, state in the `OAUTH_KV` namespace):
 
 - Clients find everything from the `401` on `/mcp`: `/.well-known/oauth-protected-resource/mcp`, then `/.well-known/oauth-authorization-server`. They register themselves at `/oauth/register` (dynamic registration) or use a Client ID Metadata Document.
-- `/oauth/authorize` signs you in with Google (same allowlist), then shows a consent page naming the app and where access goes. Tokens can only read the user who approved them.
+- `/oauth/authorize` signs you in with Google (same allowlist), then shows a consent page naming the app and where access goes. Tokens only reach the user who approved them. Grants made before write tools existed are read-only: remove and re-add the connector to get write access.
 - Every `/mcp` request checks `ALLOWED_EMAILS` again, so removing an email cuts off its agents too.
 - Tokens are issued for exactly `PUBLIC_URL/mcp`. To try it locally, set `PUBLIC_URL=http://localhost:8787` in `.env` (plain `http` is accepted only on localhost).
 

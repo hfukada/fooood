@@ -1,7 +1,7 @@
 // Per-user stats over local dates, for the MCP server (src/mcp.ts). Dates are YYYY-MM-DD in the TIMEZONE zone.
 import type { Env, User } from "./env";
 import { type Goals, InputError, type Nutrient, NUTRIENTS } from "./goals";
-import { listMeals } from "./meals";
+import { listMeals, type MealRow } from "./meals";
 import { localDate, localDateTime, localDayRange } from "./time";
 
 /** Longest range one call may cover. */
@@ -62,18 +62,22 @@ export function summarize(days: Day[], goals: Goals) {
   return { days_logged: n, meals: days.reduce((s, d) => s + d.meals, 0), nutrients };
 }
 
-/** Meals with their items, times shown in the local zone. */
+/** One meal as agents see it: the time also shown in the local zone, items parsed (an item's index is its position). */
+export const mealView = (m: MealRow, timeZone: string) => ({
+  id: m.id,
+  eaten_at: m.eaten_at,
+  local_time: localDateTime(new Date(m.eaten_at), timeZone),
+  title: m.title,
+  note: m.note,
+  ...Object.fromEntries(NUTRIENTS.map((k) => [k, m[k]])),
+  confidence: m.confidence,
+  items: m.items_json ? JSON.parse(m.items_json) : [],
+});
+
+/** Meals with their items, oldest first. */
 export async function mealsInRange(env: Env, userId: string, from: string, to: string, limit: number, timeZone: string) {
   const { start, end } = dayRange(from, to, timeZone);
-  return (await listMeals(env, userId, start, end, limit)).map((m) => ({
-    id: m.id,
-    eaten_at: m.eaten_at,
-    local_time: localDateTime(new Date(m.eaten_at), timeZone),
-    title: m.title,
-    note: m.note,
-    ...Object.fromEntries(NUTRIENTS.map((k) => [k, m[k]])),
-    items: m.items_json ? JSON.parse(m.items_json) : [],
-  }));
+  return (await listMeals(env, userId, start, end, limit)).map((m) => mealView(m, timeZone));
 }
 
 export const userGoals = (u: User): Goals => (u.goals_json ? JSON.parse(u.goals_json) : {});

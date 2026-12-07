@@ -8,7 +8,7 @@ import type { Env } from "./env";
 import { type McpProps, mcpHandler } from "./mcp";
 
 export const MCP_PATH = "/mcp";
-export const SCOPES = ["read"];
+export const SCOPES = ["read", "write"];
 
 /** The library's options are fixed per instance, so build one per PUBLIC_URL (one in practice). */
 const providers = new Map<string, OAuthProvider<Env>>();
@@ -48,9 +48,10 @@ function consentPage(d: ConsentDescription, handle: string, email: string) {
   const origin = d.clientDomain
     ? `Published by <strong>${escape(d.clientDomain)}</strong>.`
     : "This app registered itself, so its name is not verified.";
-  return `<h1>Allow ${name} to read your meal log?</h1>
+  return `<h1>Allow ${name} to use your meal log?</h1>
 <p>Signed in as <strong>${escape(email)}</strong>.</p>
-<p>${name} will be able to read your meals, daily totals, goals and profile. It can't change anything.</p>
+<p>${name} will be able to read your meals, daily totals, My foods, goals and profile.</p>
+<p><label><input type="checkbox" name="write" value="1" checked> Also let it log, edit and delete meals, change My foods and change your goals and profile.</label></p>
 <p>${origin} Access will be sent to <strong>${escape(d.redirectHost)}</strong>.</p>
 ${d.redirectIsLoopback ? "<p><strong>This sends access to an app on your computer.</strong> Continue only if you just started connecting from it.</p>" : ""}
 <form method="post">
@@ -98,9 +99,10 @@ oauthRoutes.post("/authorize", async (c) => {
       const denied = await oauth.denyConsent(c.req.raw, handle);
       return new Response(null, { status: 302, headers: denied.headers });
     }
-    const approved = await oauth.approveConsent(c.req.raw, handle, { scope: SCOPES });
+    const write = form.get("write") === "1";
+    const approved = await oauth.approveConsent(c.req.raw, handle, { scope: write ? SCOPES : ["read"] });
     const user = await getOrCreateUser(c.env, auth.email);
-    const props: McpProps = { userId: user.id, email: user.email };
+    const props: McpProps = { userId: user.id, email: user.email, write };
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,
       userId: user.id,

@@ -16,6 +16,7 @@ beforeAll(async () => {
   proxy = await getPlatformProxy<Env>({ configPath: "wrangler.jsonc" });
   env = {
     ...proxy.env, PUBLIC_URL: ORIGIN, TIMEZONE: "UTC", DEV_USER_EMAIL: undefined, GOOGLE_CLIENT_ID: "client-id",
+    MOCK_ESTIMATE: "1",
     GOOGLE_CLIENT_SECRET: "client-secret", SESSION_SECRET: "test-secret-test-secret-test-secret", ALLOWED_EMAILS: "me@example.com,other@example.com",
   };
   await env.DB.exec("DELETE FROM meals; DELETE FROM meal_edits; DELETE FROM discord_chat; DELETE FROM my_foods; DELETE FROM users;");
@@ -39,8 +40,8 @@ const session = (email: string) =>
 const b64url = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const cookiesOf = (res: Response) => res.headers.getSetCookie().map((c) => c.split(";")[0]);
 
-/** Runs the whole flow for one user and returns an access token. */
-async function connect(email: string): Promise<string> {
+/** Runs the whole flow for one user and returns an access token; write: tick "also let it change things". */
+async function connect(email: string, write = true): Promise<string> {
   const reg = await call("/oauth/register", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ client_name: "Test <b>agent</b>", redirect_uris: [REDIRECT], token_endpoint_auth_method: "none" }),
@@ -70,7 +71,7 @@ async function connect(email: string): Promise<string> {
   const approve = await call("/oauth/authorize", {
     method: "POST",
     headers: { cookie: [cookie, ...cookiesOf(page)].join("; "), "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ handle, decision: "approve" }),
+    body: new URLSearchParams({ handle, decision: "approve", ...(write && { write: "1" }) }),
   });
   expect(approve.status).toBe(302);
   const back = new URL(approve.headers.get("location")!);
@@ -119,10 +120,22 @@ describe("mcp tools", () => {
   let token: string;
   beforeAll(async () => { token = await connect("me@example.com"); });
 
-  it("lists read-only tools", async () => {
-    const { tools } = await rpc(token, "tools/list");
-    expect(tools.map((t: any) => t.name).sort()).toEqual(["daily_totals", "get_profile", "list_meals", "period_summary", "top_foods"]);
+  const READ = ["daily_totals", "get_meal", "get_profile", "list_meals", "list_my_foods", "period_summary", "suggest_goals", "top_foods"];
+  const WRITE = ["delete_meal", "delete_my_food", "edit_meal_item", "log_meal", "revise_meal", "save_my_food", "update_meal", "update_settings"];
+
+  it("lists only read tools when the user leaves write unticked", async () => {
+    const readOnlyToken = await connect("me@example.com", false);
+    const { tools } = await rpc(readOnlyToken, "tools/list");
+    expect(tools.map((t: any) => t.name).sort()).toEqual(READ);
     expect(tools.every((t: any) => t.annotations.readOnlyHint)).toBe(true);
+    expect((await rpc(readOnlyToken, "tools/call", { name: "delete_meal", arguments: { id: "a" } })).isError).toBe(true);
+  });
+
+  it("lists write tools, marked as changing data, for a write grant", async () => {
+    const { tools } = await rpc(token, "tools/list");
+    expect(tools.map((t: any) => t.name).sort()).toEqual([...READ, ...WRITE].sort());
+    for (const t of tools) expect(t.annotations.readOnlyHint).toBe(READ.includes(t.name));
+    expect(tools.find((t: any) => t.name === "delete_meal").annotations.destructiveHint).toBe(true);
   });
 
   it("returns only the signed-in user's data", async () => {
@@ -140,6 +153,62 @@ describe("mcp tools", () => {
 
     const meals = (await tool(token, "list_meals", { from: "2026-12-01", to: "2026-12-01" })).data.meals;
     expect(meals.map((m: any) => m.id)).toEqual(["a", "b"]);
+  });
+
+  it("logs, revises, edits and deletes meals", async () => {
+    const logged = (await tool(token, "log_meal", { note: "bowl of soup", eaten_at: "2026-12-03T12:30" })).data;
+    expect(logged.meal).toMatchObject({ eaten_at: "2026-12-03T12:30:00.000Z" });
+    expect(logged.meal.calories).toBeGreaterThan(0);
+    const mid = logged.meal.id;
+    expect((await env.DB.prepare("SELECT source, user_id FROM meals WHERE id = ?").bind(mid).first())).toEqual({ source: "mcp", user_id: "u1" });
+
+    const full = logged.meal.calories;
+    const revised = (await tool(token, "revise_meal", { id: mid, correction: "only half" })).data.meal;
+    expect(revised.calories).toBeLessThan(full);
+
+    const updated = (await tool(token, "update_meal", { id: mid, title: "Soup", calories: 321 })).data;
+    expect(updated).toMatchObject({ title: "Soup", calories: 321 });
+
+    const before = (await tool(token, "get_meal", { id: mid })).data;
+    const edited = (await tool(token, "edit_meal_item", { id: mid, index: 0, name: "Miso soup", calories: before.items[0].calories + 100 })).data.meal;
+    expect(edited.items[0].name).toBe("Miso soup");
+    expect(edited.calories).toBe(421);
+
+    expect((await tool(token, "delete_meal", { id: mid })).data).toEqual({ deleted: mid });
+    expect((await tool(token, "get_meal", { id: mid })).isError).toBe(true);
+    const edits = await env.DB.prepare("SELECT action FROM meal_edits WHERE meal_id = ? AND source = 'mcp' ORDER BY id").bind(mid).all();
+    expect(edits.results.map((r: any) => r.action)).toEqual(["create", "update", "update", "update", "delete"]);
+  });
+
+  it("can't touch someone else's meal", async () => {
+    expect((await tool(token, "get_meal", { id: "x" })).isError).toBe(true);
+    expect((await tool(token, "update_meal", { id: "x", calories: 1 })).isError).toBe(true);
+    expect((await tool(token, "delete_meal", { id: "x" })).isError).toBe(true);
+    expect(await env.DB.prepare("SELECT calories FROM meals WHERE id = 'x'").first()).toEqual({ calories: 9999 });
+  });
+
+  it("manages My foods", async () => {
+    const saved = (await tool(token, "save_my_food", { name: "Shokupan", unit: "1 slice", calories: 150, category: "grains" })).data;
+    expect(saved).toMatchObject({ name: "Shokupan", food: "shokupan", calories: 150, protein_g: 0 });
+    const replaced = (await tool(token, "save_my_food", { id: saved.id, name: "Shokupan", unit: "1 slice", calories: 160 })).data;
+    expect(replaced).toMatchObject({ id: saved.id, calories: 160, category: "other" });
+    expect((await tool(token, "list_my_foods")).data.foods.map((f: any) => f.calories)).toEqual([160]);
+    expect((await tool(token, "save_my_food", { name: "x", unit: "1", category: "nope" })).isError).toBe(true);
+    expect((await tool(token, "delete_my_food", { id: saved.id })).data).toEqual({ deleted: saved.id });
+    expect((await tool(token, "list_my_foods")).data.foods).toEqual([]);
+  });
+
+  it("merges profile and goal changes", async () => {
+    const r = (await tool(token, "update_settings", { profile: { weight_kg: 70 }, goals: { protein_g: { min: 120, max: null } } })).data;
+    expect(r.profile).toMatchObject({ weight_kg: 70, age: null });
+    expect(r.goals).toEqual({ calories: { min: 1800, max: 2200 }, protein_g: { min: 120, max: null } });
+    const cleared = (await tool(token, "update_settings", { goals: { protein_g: { min: null, max: null } } })).data;
+    expect(cleared.goals).toEqual({ calories: { min: 1800, max: 2200 } });
+    expect(cleared.profile.weight_kg).toBe(70);
+    expect((await tool(token, "update_settings", { profile: { age: 5 } })).isError).toBe(true);
+
+    const s = (await tool(token, "suggest_goals", { profile: { weight_kg: 70, height_cm: 175, age: 35, sex: "male", training_hours_week: 5 } })).data;
+    expect(s.goals.protein_g).toEqual({ min: 110, max: 140 });
   });
 
   it("reports bad input as a tool error", async () => {

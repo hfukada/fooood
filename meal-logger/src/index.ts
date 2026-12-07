@@ -1,8 +1,9 @@
 import { type Context, Hono } from "hono";
 import type { Env, User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
-import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
-import { applyEstimate, deleteMeal, editItem, getMeal, insertMeal, listMeals, rowToEstimate, parseItemEdit, toApi, toBase64, updateMeal, type Editable } from "./meals";
+import { isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
+import { deleteMeal, editItem, listMeals, parseItemEdit, toApi, toBase64 } from "./meals";
+import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
@@ -51,10 +52,7 @@ app.put("/api/me/settings", async (c) => {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
   }
-  const user = c.get("user");
-  await c.env.DB.prepare("UPDATE users SET profile_json = ?, goals_json = ? WHERE id = ?")
-    .bind(JSON.stringify(profile), JSON.stringify(goals), user.id).run();
-  return c.json(userApi((await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first<User>())!));
+  return c.json(userApi(await saveSettings(c.env, c.get("user").id, profile, goals)));
 });
 
 // Suggested ranges for a profile. Nothing is saved.
@@ -140,48 +138,39 @@ app.post("/api/meals", async (c) => {
     imageBase64 = toBase64(await photo.arrayBuffer());
     mediaType = photo.type;
   }
-  if (!imageBase64 && !note) return c.json({ error: "Add a photo or a note" }, 400);
-
-  const estimate = await estimateMeal(c.env, { imageBase64, mediaType, note: note ?? undefined, userId: user.id });
-
-  const row = await insertMeal(c.env, { id: crypto.randomUUID(), userId: user.id, eatenAt, note, source: "web" }, estimate, "logged from web");
-  return c.json({ ...toApi(row), notes: estimate.notes }, 201);
+  try {
+    const { row, notes } = await logMeal(c.env, user.id, { imageBase64, mediaType, note, eatenAt, source: "web" });
+    return c.json({ ...toApi(row), notes }, 201);
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
 });
 
 // Ask Claude to revise a meal from a plain-language correction ("half portion", "no rice, add an egg").
 // Works from the previous estimate and note; the original photo isn't kept.
 app.post("/api/meals/:id/revise", async (c) => {
-  const user = c.get("user");
-  const meal = await getMeal(c.env, user.id, c.req.param("id"));
-  if (!meal) return c.json({ error: "Not found" }, 404);
   const { correction } = await c.req.json<{ correction?: string }>();
-  if (!correction?.trim()) return c.json({ error: "Say what to change" }, 400);
-
-  const estimate = await estimateMeal(c.env, {
-    note: meal.note ?? undefined,
-    previous: rowToEstimate(meal),
-    correction: correction.trim(),
-    userId: user.id,
-  });
-  const row = await applyEstimate(c.env, user.id, meal.id, estimate, { reason: `revise: ${correction.trim()}`, source: "web" });
-  if (!row) return c.json({ error: "Not found" }, 404);
-  return c.json({ ...toApi(row), notes: estimate.notes });
+  try {
+    const r = await reviseMeal(c.env, c.get("user").id, c.req.param("id"), correction ?? "", "web");
+    if (!r) return c.json({ error: "Not found" }, 404);
+    return c.json({ ...toApi(r.row), notes: r.notes });
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
 });
 
 // Manual edits (any subset of fields). Marks the row model='manual' when numbers change.
 app.patch("/api/meals/:id", async (c) => {
-  const user = c.get("user");
-  const meal = await getMeal(c.env, user.id, c.req.param("id"));
-  if (!meal) return c.json({ error: "Not found" }, 404);
-  const b = await c.req.json<Record<string, unknown>>();
-  const numeric = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "calcium_mg", "vitamin_k_mcg"] as const;
-  const changes: Partial<Record<Editable, string | number | null>> = {};
-  for (const k of numeric) if (k in b) changes[k] = b[k] === null ? null : Number(b[k]);
-  for (const k of ["title", "note", "eaten_at"] as const) if (k in b) changes[k] = b[k] as string | null;
-  const numbersChanged = numeric.some((k) => k in b);
-  const row = await updateMeal(c.env, user.id, meal.id, changes, { reason: "edited in web app", source: "web", model: numbersChanged ? "manual" : undefined });
-  if (!row) return c.json({ error: "Not found" }, 404);
-  return c.json(toApi(row));
+  try {
+    const row = await patchMeal(c.env, c.get("user").id, c.req.param("id"), await c.req.json(), "web");
+    if (!row) return c.json({ error: "Not found" }, 404);
+    return c.json(toApi(row));
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
 });
 
 // Hand edit of one item ({name, portion, units, nutrients, library}); optionally also saves it to My foods.
@@ -189,7 +178,7 @@ app.put("/api/meals/:id/items/:index", async (c) => {
   try {
     const edit = parseItemEdit(await c.req.json());
     const slugs = (await loadCategories(c.env)).map((x) => x.slug);
-    const r = await editItem(c.env, c.get("user").id, c.req.param("id"), Number(c.req.param("index")), edit, slugs);
+    const r = await editItem(c.env, c.get("user").id, c.req.param("id"), Number(c.req.param("index")), edit, slugs, "web");
     if (!r) return c.json({ error: "Not found" }, 404);
     return c.json({ ...toApi(r.row), my_food: r.saved });
   } catch (e) {

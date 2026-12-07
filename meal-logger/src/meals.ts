@@ -27,7 +27,7 @@ export interface MealRow {
 
 export const EDITABLE = ["title", "note", "eaten_at", "calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "calcium_mg", "vitamin_k_mcg", "items_json", "confidence"] as const;
 export type Editable = (typeof EDITABLE)[number];
-export type Source = "web" | "discord";
+export type Source = "web" | "discord" | "mcp";
 
 const now = () => new Date().toISOString();
 
@@ -192,7 +192,7 @@ export function parseItemEdit(b: unknown): ItemEdit {
  * Replaces one item of a meal with hand-edited values, moves the meal totals by the item's change and marks the meal manual.
  * Totals move by the difference (not re-summed) so meals whose older items lack some nutrients keep their totals.
  */
-export async function editItem(env: Env, userId: string, mealId: string, index: number, e: ItemEdit, categories: string[]) {
+export async function editItem(env: Env, userId: string, mealId: string, index: number, e: ItemEdit, categories: string[], source: Source) {
   const meal = await getMeal(env, userId, mealId);
   if (!meal) return null;
   const items: StoredItem[] = meal.items_json ? JSON.parse(meal.items_json) : [];
@@ -223,6 +223,6 @@ export async function editItem(env: Env, userId: string, mealId: string, index: 
     const delta = (item[k] ?? 0) - (old[k] ?? 0);
     if (delta) changes[k] = ROUND[k](Math.max(0, (meal[k] ?? 0) + delta));
   }
-  const row = await updateMeal(env, userId, mealId, changes, { reason: `edited item: ${old.name}`, source: "web", model: "manual" });
+  const row = await updateMeal(env, userId, mealId, changes, { reason: `edited item: ${old.name}`, source, model: "manual" });
   return row && { row, saved };
 }
