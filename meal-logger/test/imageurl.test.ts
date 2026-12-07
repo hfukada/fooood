@@ -30,6 +30,16 @@ describe("fetchImageUrl", () => {
     expect(fetched).toBe(false);
   });
 
+  it("falls back from the media proxy to the CDN, keeping only the signature", async () => {
+    const urls: string[] = [];
+    const img = await fetchImageUrl("https://media.discordapp.net/attachments/1/2/a.jpg?ex=e&is=i&hm=h&width=800&height=600&format=jpeg", async (u) => {
+      urls.push(String(u));
+      return urls.length === 1 ? new Response("no", { status: 403 }) : ok()();
+    });
+    expect(img.mediaType).toBe("image/jpeg");
+    expect(urls[1]).toBe("https://cdn.discordapp.com/attachments/1/2/a.jpg?ex=e&is=i&hm=h");
+  });
+
   it("refuses redirects, errors, non-images and big photos", async () => {
     const u = "https://cdn.discordapp.com/attachments/1/2/a.jpg";
     await expect(fetchImageUrl(u, async () => new Response(null, { status: 302, headers: { location: "https://evil.example" } }))).rejects.toThrow(/302/);

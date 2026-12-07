@@ -16,7 +16,18 @@ export async function fetchImageUrl(raw: string, fetcher: typeof fetch = fetch):
     throw new InputError(`image_url must be an https link on ${IMAGE_HOSTS.join(" or ")}`);
   }
   // No redirects: a redirect could leave the allowed hosts.
-  const res = await fetcher(url.toString(), { redirect: "manual" });
+  let res = await fetcher(url.toString(), { redirect: "manual" });
+  if (res.status !== 200 && url.hostname === "media.discordapp.net") {
+    // The media proxy refuses some requests from Workers (403); the original file on the CDN takes the
+    // same signed path and ex/is/hm parameters, without the resize parameters.
+    const cdn = new URL(url.pathname, "https://cdn.discordapp.com");
+    for (const k of ["ex", "is", "hm"]) {
+      const v = url.searchParams.get(k);
+      if (v !== null) cdn.searchParams.set(k, v);
+    }
+    console.log(`imageurl: media proxy HTTP ${res.status}, trying the CDN`);
+    res = await fetcher(cdn.toString(), { redirect: "manual" });
+  }
   if (res.status !== 200) throw new InputError(`Could not download the photo (HTTP ${res.status}); the link may have expired`);
   if (Number(res.headers.get("content-length") ?? 0) > MAX_IMAGE_BYTES) throw new InputError("Photo is larger than 5 MB");
   const type = (res.headers.get("content-type") ?? "").split(";")[0].trim();
