@@ -94,25 +94,51 @@ const nearBottom = () => view === "feed" && $("more").getBoundingClientRect().to
 $("more").onclick = loadMore;
 new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) loadMore(); }, { rootMargin: "600px" }).observe($("more"));
 
-/** (Re)draws one day's section: summary plus its meals. Past days with no meals get no section. */
+/**
+ * Draws or updates one day's section: summary plus its meals. Past days with no meals get no section.
+ * Updates in place: cards of unchanged meals (same object in state.meals) are kept as they are, a changed meal's card is
+ * swapped keeping its open state, and the summary keeps its open state, so the page doesn't jump or collapse.
+ */
 function renderDay(d) {
   const key = ymd(d);
   const meals = state.meals.filter((m) => mealDay(m) === key).sort((a, b) => b.eaten_at.localeCompare(a.eaten_at));
   const isToday = key === ymd(feed.today);
   let sec = document.querySelector(`#days .day[data-day="${key}"]`);
   if (!meals.length && !isToday) { sec?.remove(); return; }
-  const open = sec ? sec.querySelector("details.summary")?.open : isToday;
   if (!sec) {
     sec = Object.assign(document.createElement("section"), { className: "day" });
     sec.dataset.day = key;
+    sec.innerHTML = `<h2 class="day-head">${dayLabel(d)}</h2>`;
     // Keep sections in descending date order.
     const after = [...$("days").children].find((x) => x.dataset.day < key);
     $("days").insertBefore(sec, after ?? null);
   }
-  sec.innerHTML = `<h2 class="day-head">${dayLabel(d)}</h2>`;
-  sec.append(summaryCard(meals, open));
-  if (!meals.length) sec.insertAdjacentHTML("beforeend", `<p class="empty-day">No meals logged yet today.</p>`);
-  for (const m of meals) sec.append(mealCard(m));
+  const oldSummary = sec.querySelector("details.summary");
+  const summary = summaryCard(meals, oldSummary ? oldSummary.open : isToday);
+  if (oldSummary) oldSummary.replaceWith(summary); else sec.querySelector(".day-head").after(summary);
+
+  const cards = new Map([...sec.querySelectorAll(".meal")].map((el) => [el.dataset.id, el]));
+  let prev = summary;
+  for (const m of meals) {
+    let el = cards.get(m.id);
+    cards.delete(m.id);
+    if (!el || el.meal !== m) {
+      const fresh = mealCard(m);
+      if (el) { keepCardState(el, fresh); el.replaceWith(fresh); }
+      el = fresh;
+    }
+    if (prev.nextElementSibling !== el) prev.after(el); // only moves cards whose order changed
+    prev = el;
+  }
+  for (const el of cards.values()) el.remove();
+  sec.querySelector(".empty-day")?.remove();
+  if (!meals.length) summary.insertAdjacentHTML("afterend", `<p class="empty-day">No meals logged yet today.</p>`);
+}
+
+/** Carries what the user had open on a meal card (body, hand-edit section) over to its redrawn card. */
+function keepCardState(from, to) {
+  to.querySelector(".meal-body").hidden = from.querySelector(".meal-body").hidden;
+  to.querySelector("details.manual").open = from.querySelector("details.manual").open;
 }
 const renderAllDays = () => { for (const s of [...document.querySelectorAll("#days .day")]) renderDay(fromYmd(s.dataset.day)); };
 
@@ -183,19 +209,18 @@ function mealCard(m) {
   el.querySelector(".meal-note").textContent = m.note ? `“${m.note}”` : "";
 
   const tbody = el.querySelector("tbody");
-  for (const i of m.items || []) {
+  (m.items || []).forEach((i, index) => {
     const tr = document.createElement("tr");
     const mark = i.my_food_id
       ? `<span class="mine" title="Exact values from My foods (${escapeHtml(String(i.my_food_units))} unit${i.my_food_units === 1 ? "" : "s"})">★</span>`
-      : `<button class="save-food" type="button" title="Save to My foods" aria-label="Save ${escapeHtml(i.name)} to My foods">＋</button>`;
-    tr.innerHTML = `<td>${escapeHtml(i.name)}${mark}<small>${escapeHtml(i.portion || "")}</small></td><td>${r(i.calories)}</td><td>${r(i.protein_g)}</td><td>${r(i.carbs_g)}</td><td>${r(i.fat_g)}</td>`;
-    const save = tr.querySelector(".save-food");
-    if (save) save.onclick = () => openMyFood(
-      { name: i.name, unit: i.portion || "1 serving", aliases: "", food: i.food ?? "", category: i.category ?? "other", ...Object.fromEntries(NUMERIC.map((k) => [k, i[k] ?? 0])) },
-      { hint: `Prefilled from this meal (${i.portion || "one portion"}). Set the numbers for one unit.`, onSaved: (f) => setStatus(`Saved “${f.name}” to My foods. New meals will use its numbers.`) },
-    );
+      : "";
+    tr.innerHTML = `<td>${escapeHtml(i.name)}${mark}<span class="edit-mark" aria-hidden="true">✎</span><small>${escapeHtml(i.portion || "")}</small></td><td>${r(i.calories)}</td><td>${r(i.protein_g)}</td><td>${r(i.carbs_g)}</td><td>${r(i.fat_g)}</td>`;
+    tr.tabIndex = 0;
+    tr.title = "Edit this item";
+    tr.onclick = () => openItem(m, index);
+    tr.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openItem(m, index); } };
     tbody.append(tr);
-  }
+  });
   if (!m.items?.length) el.querySelector(".items").hidden = true;
 
   const body = el.querySelector(".meal-body");
@@ -231,16 +256,19 @@ function mealCard(m) {
     catch (err) { setStatus(err.message, true); }
   };
   el.dataset.id = m.id;
+  el.meal = m; // renderDay keeps the card while this is still the meal in state.meals
   return el;
 }
 
+/** Puts an updated meal in place: only its card and its day's summary are redrawn (renderDay). */
 function replaceMeal(updated, open, msg) {
   const before = state.meals.find((x) => x.id === updated.id);
   state.meals = state.meals.map((x) => (x.id === updated.id ? updated : x));
   for (const day of new Set([before && mealDay(before), mealDay(updated)])) if (day) renderDay(fromYmd(day));
-  if (open) {
-    const card = document.querySelector(`.meal[data-id="${updated.id}"]`);
-    if (card) { card.querySelector(".meal-body").hidden = false; if (msg) card.querySelector(".meal-status").textContent = msg; }
+  const card = document.querySelector(`.meal[data-id="${updated.id}"]`);
+  if (card) {
+    if (open) card.querySelector(".meal-body").hidden = false;
+    if (msg) card.querySelector(".meal-status").textContent = msg;
   }
 }
 
@@ -815,7 +843,7 @@ async function openMyFood(f, { id = null, hint = "", onSaved = null } = {}) {
   Object.assign(myFoods, { id, onSaved });
   const form = $("mfForm");
   form.category.innerHTML = myFoods.categories.map((c) => `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.label)}</option>`).join("");
-  for (const k of ["name", "unit", "aliases", "food", "category"]) form[k].value = f?.[k] ?? "";
+  for (const k of ["name", "unit", "aliases", "food", "category"]) form.elements.namedItem(k).value = f?.[k] ?? ""; // namedItem: form.name is the form's own name
   if (!form.category.value) form.category.value = "other";
   for (const k of NUMERIC) form[k].value = f?.[k] == null ? "" : r1(f[k]);
   $("mfTitle").textContent = id ? "Edit food" : "Add food";
@@ -837,9 +865,102 @@ $("mfForm").onsubmit = async (e) => {
   } catch (err) { setMfForm(err.message, true); }
 };
 $("mfDelete").onclick = async () => {
-  if (!confirm(`Delete “${$("mfForm").name.value}” from My foods? Logged meals keep their numbers.`)) return;
+  if (!confirm(`Delete “${$("mfForm").elements.namedItem("name").value}” from My foods? Logged meals keep their numbers.`)) return;
   try { await api(`/api/my-foods/${myFoods.id}`, { method: "DELETE" }); $("mfDialog").close(); await loadMyFoods(); }
   catch (err) { setMfForm(err.message, true); }
+};
+
+// ---------- Item editor: hand edits of one item in a meal ----------
+// Changing the amount scales every number from the last value it had (estimated or typed), so typed numbers scale too.
+// Typing a number sets that number; it also unlinks a My foods item, since the numbers no longer come from the library.
+const itemEd = { meal: null, index: -1, item: null, base: {}, amount: 1, typed: false };
+const MEASURE = /^(g|grams?|kg|mg|ml|l|liters?|litres?|oz|ounces?|lbs?|pounds?|cups?|tbsp|tsp|tablespoons?|teaspoons?)\b/i;
+const parsePortion = (p) => { const m = String(p ?? "").match(/^\s*(\d+(?:\.\d+)?)\s*(.*)$/); return m ? { n: Number(m[1]), rest: m[2].trim() } : null; };
+const setItemStatus = (msg, err = false) => { $("itemStatus").textContent = msg; $("itemStatus").classList.toggle("error", err); };
+const itemAmount = () => Number($("itemForm").units.value);
+
+/**
+ * What one My foods unit is for this item, and how many of them the item is.
+ * Countable portions ("2 slices") save per piece; weights, volumes and vague portions ("150 g", "a bowl") save the whole portion as one unit.
+ */
+function myFoodUnits() {
+  const form = $("itemForm"), i = itemEd.item, amount = itemAmount();
+  const lib = i.my_food_id && myFoods.foods?.find((f) => f.id === i.my_food_id);
+  if (lib) return { unit: lib.unit, units: amount };
+  const pp = parsePortion(form.portion.value);
+  if (pp && pp.rest && !MEASURE.test(pp.rest)) return { unit: `1 ${pp.n === 1 ? pp.rest : pp.rest.replace(/^(\S+?)s\b/, "$1")}`, units: amount };
+  return { unit: form.portion.value.trim() || "1 serving", units: 1 };
+}
+
+function syncItemSave() {
+  const form = $("itemForm");
+  const existing = myFoods.foods?.find((f) => f.name.toLowerCase() === form.elements.namedItem("name").value.trim().toLowerCase());
+  $("itemSaveLabel").textContent = existing ? `Also update “${existing.name}” in My foods` : "Also save to My foods";
+  $("itemSaveBox").hidden = !form.save_my_food.checked;
+  if (!form.save_my_food.checked) return;
+  const units = itemEd.unitsForSave ?? 1;
+  const per = (k) => (form[k].value === "" ? 0 : Number(form[k].value) / units);
+  $("itemPerUnit").textContent = `Per unit: ${r(per("calories"))} kcal · P ${r1(per("protein_g"))} · C ${r1(per("carbs_g"))} · F ${r1(per("fat_g"))}` +
+    (units === 1 ? "" : ` (this item is ${r1(units)} units)`);
+}
+
+async function openItem(meal, index) {
+  const i = meal.items[index], form = $("itemForm");
+  const pp = parsePortion(i.portion);
+  const amount = i.my_food_id ? i.my_food_units : pp?.n ?? 1;
+  Object.assign(itemEd, { meal, index, item: i, amount, typed: false, base: {}, unitsForSave: 1 });
+  form.elements.namedItem("name").value = i.name;
+  form.portion.value = i.portion ?? "";
+  form.units.value = amount;
+  for (const k of NUMERIC) { form[k].value = i[k] == null ? "" : r1(i[k]); itemEd.base[k] = { v: i[k] ?? null, a: amount }; }
+  form.save_my_food.checked = false;
+  setItemStatus("");
+  if (!myFoods.foods) await loadMyFoods(); // for the library unit and the "update" label
+  const u = myFoodUnits();
+  form.my_food_unit.value = u.unit;
+  itemEd.unitsForSave = u.units;
+  syncItemSave();
+  $("itemDialog").showModal();
+}
+
+$("itemForm").units.oninput = () => {
+  const form = $("itemForm"), a = itemAmount();
+  if (!(a > 0)) return;
+  for (const k of NUMERIC) { const b = itemEd.base[k]; if (b.v != null) form[k].value = r1((b.v * a) / b.a); }
+  const pp = parsePortion(form.portion.value); // "2 slices" follows the amount when it said the old amount
+  if (pp && pp.n === itemEd.amount) form.portion.value = form.portion.value.replace(/^\s*\d+(?:\.\d+)?/, String(a));
+  itemEd.amount = a;
+  itemEd.unitsForSave = myFoodUnits().units;
+  syncItemSave();
+};
+for (const k of NUMERIC) {
+  $("itemForm")[k].oninput = () => {
+    const v = $("itemForm")[k].value;
+    itemEd.base[k] = { v: v === "" ? null : Number(v), a: itemAmount() || 1 };
+    itemEd.typed = true;
+    syncItemSave();
+  };
+}
+$("itemForm").elements.namedItem("name").oninput = syncItemSave;
+$("itemForm").portion.oninput = () => { itemEd.unitsForSave = myFoodUnits().units; syncItemSave(); };
+$("itemForm").save_my_food.onchange = syncItemSave;
+
+$("itemForm").onsubmit = async (e) => {
+  if (e.submitter?.value !== "save") return;
+  e.preventDefault();
+  const form = $("itemForm"), save = form.save_my_food.checked;
+  const body = {
+    name: form.elements.namedItem("name").value, portion: form.portion.value, units: itemAmount(),
+    library: save ? "save" : itemEd.item.my_food_id && !itemEd.typed ? "keep" : "drop",
+    ...Object.fromEntries(NUMERIC.map((k) => [k, form[k].value === "" ? null : Number(form[k].value)])),
+  };
+  if (save) Object.assign(body, { my_food_unit: form.my_food_unit.value, units: itemEd.unitsForSave });
+  try {
+    const { my_food, ...updated } = await jsonPost(`/api/meals/${itemEd.meal.id}/items/${itemEd.index}`, body, "PUT");
+    $("itemDialog").close();
+    if (my_food) myFoods.foods = null; // reload the library next time it's needed
+    replaceMeal(updated, true, my_food ? `Saved. “${my_food.name}” is in My foods: ${my_food.unit} = ${r(my_food.calories)} kcal.` : "Saved.");
+  } catch (err) { setItemStatus(err.message, true); }
 };
 
 function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }

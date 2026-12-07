@@ -2,7 +2,7 @@ import { type Context, Hono } from "hono";
 import type { Env, User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
 import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
-import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, rowToEstimate, toApi, toBase64, updateMeal, type Editable } from "./meals";
+import { applyEstimate, deleteMeal, editItem, getMeal, insertMeal, listMeals, rowToEstimate, parseItemEdit, toApi, toBase64, updateMeal, type Editable } from "./meals";
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
@@ -180,6 +180,20 @@ app.patch("/api/meals/:id", async (c) => {
   const row = await updateMeal(c.env, user.id, meal.id, changes, { reason: "edited in web app", source: "web", model: numbersChanged ? "manual" : undefined });
   if (!row) return c.json({ error: "Not found" }, 404);
   return c.json(toApi(row));
+});
+
+// Hand edit of one item ({name, portion, units, nutrients, library}); optionally also saves it to My foods.
+app.put("/api/meals/:id/items/:index", async (c) => {
+  try {
+    const edit = parseItemEdit(await c.req.json());
+    const slugs = (await loadCategories(c.env)).map((x) => x.slug);
+    const r = await editItem(c.env, c.get("user").id, c.req.param("id"), Number(c.req.param("index")), edit, slugs);
+    if (!r) return c.json({ error: "Not found" }, 404);
+    return c.json({ ...toApi(r.row), my_food: r.saved });
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
 });
 
 app.delete("/api/meals/:id", async (c) => {

@@ -1,6 +1,8 @@
 // Meal data access shared by the web API and the Discord bot. Every query is scoped to a user id.
 import type { Env } from "./env";
-import type { EstimateResult, PreviousEstimate } from "./estimate";
+import { type EstimateResult, type PreviousEstimate, ROUND, type StoredItem } from "./estimate";
+import { InputError, type Nutrient, NUTRIENTS } from "./goals";
+import { findMyFoodByName, type MyFood, saveMyFood } from "./myfoods";
 
 export interface MealRow {
   id: string;
@@ -148,4 +150,79 @@ export function toBase64(buf: ArrayBuffer): string {
     bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
   return btoa(bin);
+}
+
+export interface ItemEdit extends Partial<Record<Nutrient, number | null>> {
+  name: string;
+  portion: string;
+  /** How many units the item is now (the amount field). Used to link it to My foods. */
+  units: number;
+  /**
+   * keep: still the same My foods entry, only the amount changed (my_food_units = units).
+   * drop: numbers were typed by hand, so the item no longer follows its library entry.
+   * save: also save to My foods: per-unit values = item values / units, under `my_food_unit`. Updates the entry with the same name if there is one.
+   */
+  library: "keep" | "drop" | "save";
+  my_food_unit?: string;
+}
+
+/** Validates an item edit from the client. Blank nutrients (null) leave that field as it was. Throws InputError. */
+export function parseItemEdit(b: unknown): ItemEdit {
+  if (!b || typeof b !== "object") throw new InputError("Expected an object");
+  const o = b as Record<string, unknown>;
+  const name = typeof o.name === "string" ? o.name.trim() : "";
+  if (!name) throw new InputError("name is required");
+  const portion = typeof o.portion === "string" ? o.portion.trim() : "";
+  const units = Number(o.units);
+  if (!(units > 0) || units > 10000) throw new InputError("Amount must be more than 0");
+  const library = o.library as ItemEdit["library"];
+  if (!["keep", "drop", "save"].includes(library)) throw new InputError("library must be keep, drop or save");
+  const my_food_unit = typeof o.my_food_unit === "string" ? o.my_food_unit.trim() : "";
+  if (library === "save" && !my_food_unit) throw new InputError("Say what one unit is to save it to My foods");
+  const nums = Object.fromEntries(NUTRIENTS.map((k) => {
+    if (o[k] === null || o[k] === undefined || o[k] === "") return [k, null];
+    const v = Number(o[k]);
+    if (!isFinite(v) || v < 0 || v > 100000) throw new InputError(`${k} must be a number from 0 to 100000`);
+    return [k, v];
+  }));
+  return { name, portion, units, library, my_food_unit, ...nums };
+}
+
+/**
+ * Replaces one item of a meal with hand-edited values, moves the meal totals by the item's change and marks the meal manual.
+ * Totals move by the difference (not re-summed) so meals whose older items lack some nutrients keep their totals.
+ */
+export async function editItem(env: Env, userId: string, mealId: string, index: number, e: ItemEdit, categories: string[]) {
+  const meal = await getMeal(env, userId, mealId);
+  if (!meal) return null;
+  const items: StoredItem[] = meal.items_json ? JSON.parse(meal.items_json) : [];
+  const old = items[index];
+  if (!old) return null;
+
+  const { my_food_id: oldId, my_food_units: _u, ...rest } = old;
+  const item: StoredItem = { ...rest, name: e.name, portion: e.portion };
+  for (const k of NUTRIENTS) if (e[k] != null) item[k] = ROUND[k](e[k]!);
+
+  let saved: MyFood | null = null;
+  if (e.library === "save") {
+    const existing = await findMyFoodByName(env, userId, e.name);
+    const perUnit = Object.fromEntries(NUTRIENTS.map((k) => [k, Math.round(((item[k] ?? 0) / e.units) * 100) / 100])) as Record<Nutrient, number>;
+    const category = existing?.category ?? (old.category && categories.includes(old.category) ? old.category : "other");
+    saved = await saveMyFood(env, userId, {
+      name: existing?.name ?? e.name, aliases: existing?.aliases ?? "", unit: e.my_food_unit!,
+      food: existing?.food ?? (old.food || e.name.toLowerCase()), category, ...perUnit,
+    }, existing?.id);
+    Object.assign(item, { my_food_id: saved!.id, my_food_units: e.units });
+  } else if (e.library === "keep" && oldId) {
+    Object.assign(item, { my_food_id: oldId, my_food_units: e.units });
+  }
+  items[index] = item;
+
+  const changes: Partial<Record<Editable, string | number | null>> = { items_json: JSON.stringify(items) };
+  for (const k of NUTRIENTS) {
+    const delta = (item[k] ?? 0) - (old[k] ?? 0);
+    if (delta) changes[k] = ROUND[k](Math.max(0, (meal[k] ?? 0) + delta));
+  }
+  const row = await updateMeal(env, userId, mealId, changes, { reason: `edited item: ${old.name}`, source: "web", model: "manual" });
+  return row && { row, saved };
 }

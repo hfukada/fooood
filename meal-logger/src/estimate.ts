@@ -145,7 +145,7 @@ const r1 = (n: number) => Math.max(0, Math.round(n * 10) / 10);
 const r0 = (n: number) => Math.max(0, Math.round(n));
 const SUMMED = ["calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "calcium_mg", "vitamin_k_mcg"] as const;
 /** Rounding per nutrient: whole kcal, mg and µg; grams to 0.1. */
-const ROUND: Record<(typeof SUMMED)[number], (n: number) => number> = {
+export const ROUND: Record<(typeof SUMMED)[number], (n: number) => number> = {
   calories: r0, protein_g: r1, carbs_g: r1, fat_g: r1, fiber_g: r1, calcium_mg: r0, vitamin_k_mcg: r0,
 };
 const roundAll = <T extends Record<(typeof SUMMED)[number], number>>(o: T): T =>

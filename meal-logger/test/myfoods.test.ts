@@ -80,4 +80,38 @@ describe("/api/my-foods", () => {
     const rev = await (await req(`/api/meals/${meal.id}/revise`, json("POST", { correction: "it was 3 toast" }))).json<any>();
     expect(rev.items.find((i: any) => i.my_food_id)).toMatchObject({ calories: 480, my_food_units: 3 });
   });
+
+  it("edits one item: scaled or typed numbers, totals follow, optional save to My foods", async () => {
+    const f = new FormData(); f.append("note", "chicken and rice"); f.append("eaten_at", "2026-12-05T12:00:00.000Z");
+    const meal = await (await req("/api/meals", { method: "POST", body: f })).json<any>();
+    const rice = meal.items.findIndex((i: any) => i.food === "white rice");
+    const put = (body: unknown) => req(`/api/meals/${meal.id}/items/${rice}`, json("PUT", body));
+    const zeros = { fiber_g: null, calcium_mg: null, vitamin_k_mcg: null };
+
+    // Typed numbers; blank nutrients stay as they were. Totals move by the change.
+    let r = await (await put({ name: "White rice", portion: "1.5 cup", units: 1.5, calories: 300, protein_g: 6, carbs_g: 66, fat_g: 0.6, ...zeros, library: "drop" })).json<any>();
+    expect(r.items[rice]).toMatchObject({ calories: 300, portion: "1.5 cup", fiber_g: 0.6 });
+    expect(r.calories).toBe(meal.calories + 300 - 205);
+    expect(r.model).toBe("manual");
+
+    // Also save to My foods: per-unit = values / units.
+    r = await (await put({ name: "Rice bowl", portion: "2 bowls", units: 2, calories: 500, protein_g: 10, carbs_g: 110, fat_g: 1, ...zeros, library: "save", my_food_unit: "1 bowl" })).json<any>();
+    expect(r.my_food).toMatchObject({ name: "Rice bowl", unit: "1 bowl", calories: 250, carbs_g: 55, food: "white rice", category: "grains" });
+    expect(r.items[rice]).toMatchObject({ my_food_id: r.my_food.id, my_food_units: 2 });
+
+    // Saving again under the same name updates that entry instead of failing.
+    const again = await (await put({ name: "rice bowl", portion: "1 bowl", units: 1, calories: 240, protein_g: 5, carbs_g: 53, fat_g: 0.5, ...zeros, library: "save", my_food_unit: "1 bowl" })).json<any>();
+    expect(again.my_food).toMatchObject({ id: r.my_food.id, name: "Rice bowl", calories: 240 });
+
+    // keep: amount change on a library item stays linked; drop removes the link.
+    r = await (await put({ name: "Rice bowl", portion: "3 bowls", units: 3, calories: 720, protein_g: 15, carbs_g: 159, fat_g: 1.5, ...zeros, library: "keep" })).json<any>();
+    expect(r.items[rice]).toMatchObject({ my_food_id: again.my_food.id, my_food_units: 3 });
+    r = await (await put({ name: "Rice bowl", portion: "3 bowls", units: 3, calories: 700, protein_g: 15, carbs_g: 159, fat_g: 1.5, ...zeros, library: "drop" })).json<any>();
+    expect(r.items[rice]).not.toHaveProperty("my_food_id");
+
+    expect((await put({ name: "", portion: "", units: 1, library: "drop" })).status).toBe(400);
+    expect((await put({ name: "x", portion: "", units: 0, library: "drop" })).status).toBe(400);
+    expect((await put({ name: "x", portion: "", units: 1, library: "save" })).status).toBe(400);
+    expect((await req(`/api/meals/${meal.id}/items/99`, json("PUT", { name: "x", portion: "", units: 1, library: "drop" }))).status).toBe(404);
+  });
 });

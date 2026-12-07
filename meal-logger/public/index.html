@@ -156,6 +156,37 @@
     </form>
   </dialog>
 
+  <dialog id="itemDialog">
+    <form method="dialog" id="itemForm">
+      <h2>Edit item</h2>
+      <label>Name <input name="name" required maxlength="200" /></label>
+      <div class="grid2">
+        <label>Amount <input name="units" type="number" inputmode="decimal" step="any" min="0" required /></label>
+        <label>Portion <input name="portion" maxlength="200" /></label>
+      </div>
+      <p class="muted mf-hint">Changing the amount scales every number. Typing a number sets just that one.</p>
+      <div class="edit"><div class="grid">
+        <label>kcal <input name="calories" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Protein <input name="protein_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Carbs <input name="carbs_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Fat <input name="fat_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Fiber <input name="fiber_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Calcium mg <input name="calcium_mg" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Vit K µg <input name="vitamin_k_mcg" type="number" inputmode="decimal" step="any" min="0" /></label>
+      </div></div>
+      <label class="check"><input type="checkbox" name="save_my_food" /> <span id="itemSaveLabel">Also save to My foods</span></label>
+      <div id="itemSaveBox" hidden>
+        <label>One unit is <input name="my_food_unit" maxlength="200" placeholder="1 slice (6-slice loaf)" /></label>
+        <p id="itemPerUnit" class="muted mf-hint"></p>
+      </div>
+      <p id="itemStatus" class="status" role="status"></p>
+      <div class="row">
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="xFilters">
     <form method="dialog" class="x-filter-form">
       <h2>Filters</h2>

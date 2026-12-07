@@ -68,6 +68,11 @@ export async function saveMyFood(env: Env, userId: string, f: MyFoodInput, id?: 
   return { id, ...f };
 }
 
+export async function findMyFoodByName(env: Env, userId: string, name: string): Promise<MyFood | null> {
+  return env.DB.prepare(`SELECT id, ${COLS.join(", ")} FROM my_foods WHERE user_id = ? AND name = ? COLLATE NOCASE`)
+    .bind(userId, name.trim()).first<MyFood>();
+}
+
 export async function deleteMyFood(env: Env, userId: string, id: string): Promise<boolean> {
   const r = await env.DB.prepare("DELETE FROM my_foods WHERE id = ? AND user_id = ?").bind(id, userId).run();
   return r.meta.changes > 0;

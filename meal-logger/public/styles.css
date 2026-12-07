@@ -185,7 +185,11 @@ button.link { background: none; border: 0; padding: 0; color: inherit; font: inh
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 /* Item rows in a meal: library marker and "save to My foods" */
 .items .mine { color: var(--accent); margin-left: 4px; font-size: .8rem; }
-.items .save-food { padding: 0 6px; margin-left: 4px; font-size: .8rem; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--muted); }
+.items tbody tr { cursor: pointer; }
+.items tbody tr:hover td, .items tbody tr:focus-visible td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.items .edit-mark { color: var(--muted); margin-left: 4px; font-size: .75rem; }
+dialog label.check { display: flex; align-items: center; gap: 8px; font-size: .9rem; color: var(--text); }
+dialog label.check input { width: auto; margin: 0; }
 .x-list { display: grid; max-height: 45vh; overflow-y: auto; }
 .x-list label { display: flex; align-items: center; gap: 8px; padding: 6px 2px; font-size: .9rem; color: var(--text); border-bottom: 1px solid var(--line); }
 .x-list input { width: auto; margin: 0; }
