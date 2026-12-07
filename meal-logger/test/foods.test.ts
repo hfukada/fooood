@@ -1,7 +1,7 @@
 // Per-item details and the foods queries (web API and the /ask tool), against local D1 with the mock estimator.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
-import app from "../src/index";
+import { app } from "../src/index";
 import { runTool } from "../src/discord/chat";
 import type { Env } from "../src/env";
 import { type MealEstimate, normalize } from "../src/estimate";

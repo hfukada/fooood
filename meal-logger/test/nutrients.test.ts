@@ -1,7 +1,7 @@
 // Calcium, vitamin K and goals through the web API, against local D1 with the mock estimator.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
-import app from "../src/index";
+import { app } from "../src/index";
 import type { Env } from "../src/env";
 import { normalize } from "../src/estimate";
 

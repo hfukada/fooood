@@ -20,8 +20,11 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 ## Layout
 
 ```
-src/index.ts         Hono routes (/api/*, /auth/*) and the Discord endpoint (/discord/interactions)
+src/index.ts         Hono routes (/api/*, /auth/*) and the Discord endpoint (/discord/interactions); the default export wraps it in OAuthProvider
 src/auth.ts          Sign in with Google, session cookie, email allowlist, user rows
+src/oauth.ts         OAuth 2.1 for the MCP server: provider setup and the /oauth/authorize consent page
+src/mcp.ts           Read-only MCP server at /mcp (tools over src/stats.ts and src/foods.ts)
+src/stats.ts         Daily totals, period summaries and meal lists over local dates
 src/estimate.ts      estimateMeal(): Claude vision + structured output
 src/llm.ts           Anthropic client and refusal-fallback settings
 src/meals.ts         D1 meal helpers, with the meal_edits audit trail
@@ -63,7 +66,7 @@ npm test                            # migrates the local DB, then runs vitest (n
 ## Deploy
 
 1. `npx wrangler login`
-2. Create the D1 database with Terraform (`../infra/README.md`), then paste `d1_database_id` into `wrangler.jsonc`.
+2. Create the D1 database and the OAuth KV namespace with Terraform (`../infra/README.md`), then paste `d1_database_id` and `oauth_kv_id` into `wrangler.jsonc`.
 3. In `wrangler.jsonc` set `GOOGLE_CLIENT_ID` and `ALLOWED_EMAILS`.
 4. `cp .env.prod.example .env.prod` and fill it in.
 5. `npm run deploy:all`. The URL is `https://fooood.oog.fukada.us` (the `routes` custom domain in `wrangler.jsonc`; the workers.dev URL is turned off).
@@ -90,6 +93,32 @@ Google Cloud Console → APIs & Services:
 Locally, `.env` sets `GOOGLE_CLIENT_ID=` (empty) and `DEV_USER_EMAIL` stands in for sign-in. To try real sign-in locally, remove that line, put `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` in `.env`, and add `http://localhost:8787` and `http://localhost:8787/auth/callback` to the OAuth client.
 
 `/discord/interactions` isn't behind sign-in; the bot verifies Discord's request signatures itself.
+
+## MCP server (for other agents)
+
+`https://fooood.oog.fukada.us/mcp` is a remote MCP server (Streamable HTTP) that lets an agent read one user's data. Its tools are all read-only:
+
+| Tool | Returns |
+|---|---|
+| `get_profile` | Profile, goal ranges, time zone, today's local date, nutrient keys, food categories |
+| `daily_totals(from, to)` | Meal count and nutrient totals per logged local date |
+| `period_summary(from, to)` | Days logged; per nutrient the total, average per logged day, and days below, within or above the goal |
+| `top_foods(from, to, nutrient, group, search, limit)` | Top foods or categories for one nutrient, with shares (same query as the Discord bot) |
+| `list_meals(from, to, limit)` | Meals with per-item foods, portions and categories |
+
+Dates are local dates in `TIMEZONE`; one call covers at most 366 days.
+
+Access is OAuth 2.1 (`@cloudflare/workers-oauth-provider`, state in the `OAUTH_KV` namespace):
+
+- Clients find everything from the `401` on `/mcp`: `/.well-known/oauth-protected-resource/mcp`, then `/.well-known/oauth-authorization-server`. They register themselves at `/oauth/register` (dynamic registration) or use a Client ID Metadata Document.
+- `/oauth/authorize` signs you in with Google (same allowlist), then shows a consent page naming the app and where access goes. Tokens can only read the user who approved them.
+- Every `/mcp` request checks `ALLOWED_EMAILS` again, so removing an email cuts off its agents too.
+- Tokens are issued for exactly `PUBLIC_URL/mcp`. To try it locally, set `PUBLIC_URL=http://localhost:8787` in `.env` (plain `http` is accepted only on localhost).
+
+Connecting:
+
+- Claude (claude.ai or the apps): Settings → Connectors → Add custom connector → `https://fooood.oog.fukada.us/mcp`.
+- Claude Code: `claude mcp add --transport http fooood https://fooood.oog.fukada.us/mcp`, then `/mcp` to sign in.
 
 ## Discord bot
 

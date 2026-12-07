@@ -4,5 +4,5 @@
     "lib": ["es2022", "webworker"], "types": ["@cloudflare/workers-types"],
     "strict": true, "noEmit": true, "skipLibCheck": true, "esModuleInterop": true
   },
-  "include": ["src", "test", "scripts"]
+  "include": ["src", "test", "scripts", "vitest.config.ts"]
 }

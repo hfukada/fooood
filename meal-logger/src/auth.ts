@@ -56,6 +56,14 @@ export async function authenticate<E extends { Bindings: Env }>(c: Context<E>): 
   return { email: claims.email };
 }
 
+/** Whether this email may use the app now: in ALLOWED_EMAILS, or the local dev user. Used for OAuth tokens (src/mcp.ts). */
+export const mayUse = (email: string, env: Env) =>
+  (devMode(env) && email.toLowerCase() === env.DEV_USER_EMAIL!.toLowerCase()) || isAllowed(email, env);
+
+/** A same-origin path to return to after sign-in, else "/". */
+export const safeNext = (next: unknown) =>
+  typeof next === "string" && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/";
+
 /** An empty ALLOWED_EMAILS lets nobody in. */
 export function isAllowed(email: string, env: Env): boolean {
   return (env.ALLOWED_EMAILS ?? "")
@@ -81,14 +89,16 @@ const redirectUri = (c: Ctx) => `${new URL(c.req.url).origin}/auth/callback`;
 
 export const authRoutes = new Hono<{ Bindings: Env }>();
 
+// ?next=/path returns there after sign-in (the OAuth consent page uses it).
 authRoutes.get("/login", async (c) => {
-  if (devMode(c.env)) return c.redirect("/");
+  const next = safeNext(c.req.query("next"));
+  if (devMode(c.env)) return c.redirect(next);
   if (!c.env.GOOGLE_CLIENT_ID) return c.text("Sign-in is not configured (GOOGLE_CLIENT_ID is not set).", 500);
   const state = randomToken();
   const nonce = randomToken();
   const verifier = randomToken();
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  setCookie(c, LOGIN_COOKIE, await sign(c.env, { state, nonce, verifier }, "10m"), { ...cookieOpts, path: "/auth", maxAge: 600 });
+  setCookie(c, LOGIN_COOKIE, await sign(c.env, { state, nonce, verifier, next }, "10m"), { ...cookieOpts, path: "/auth", maxAge: 600 });
   const url = new URL(GOOGLE_AUTH);
   url.search = new URLSearchParams({
     client_id: c.env.GOOGLE_CLIENT_ID,
@@ -155,7 +165,7 @@ authRoutes.get("/callback", async (c) => {
     return c.text(`${email} is not allowed to use this app.`, 403);
   }
   setCookie(c, SESSION_COOKIE, await sign(c.env, { email }, `${SESSION_DAYS}d`), { ...cookieOpts, path: "/", maxAge: SESSION_DAYS * 86400 });
-  return c.redirect("/");
+  return c.redirect(safeNext(login.next));
 });
 
 authRoutes.get("/logout", (c) => {

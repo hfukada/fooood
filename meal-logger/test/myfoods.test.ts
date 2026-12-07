@@ -1,7 +1,7 @@
 // "My foods" library: CRUD API, per-user scoping, and estimates using exact library values (mock estimator, local D1).
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getPlatformProxy } from "wrangler";
-import app from "../src/index";
+import { app } from "../src/index";
 import type { Env } from "../src/env";
 import { applyMyFoods, type MyFood } from "../src/myfoods";
 

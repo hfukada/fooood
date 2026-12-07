@@ -1,6 +1,14 @@
+import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
+
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  /** OAuth clients, grants and tokens for the MCP server (src/oauth.ts). */
+  OAUTH_KV: KVNamespace;
+  /** Set by OAuthProvider on every request. */
+  OAUTH_PROVIDER: OAuthHelpers;
+  /** Public origin, e.g. https://fooood.oog.fukada.us. The MCP resource URL is PUBLIC_URL/mcp. */
+  PUBLIC_URL?: string;
   ANTHROPIC_API_KEY: string;
   CLAUDE_MODEL?: string;
   /** IANA zone for the Discord bot's "today" and meal times. */

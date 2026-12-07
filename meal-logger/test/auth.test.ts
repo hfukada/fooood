@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SignJWT } from "jose";
 import { getPlatformProxy } from "wrangler";
-import app from "../src/index";
+import { app } from "../src/index";
 import type { Env } from "../src/env";
 
 let proxy: Awaited<ReturnType<typeof getPlatformProxy<Env>>>;
@@ -49,6 +49,14 @@ describe("google flow", () => {
     expect(url.searchParams.get("redirect_uri")).toBe("https://app.test/auth/callback");
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
     expect(res.headers.get("set-cookie")).toMatch(/^login=.*HttpOnly.*Secure/i);
+  });
+
+  it("returns to a same-origin next path after sign-in, never another site", async () => {
+    const dev = { ...prod, GOOGLE_CLIENT_ID: undefined, DEV_USER_EMAIL: "dev@example.com" };
+    const login = async (next: string) => (await app.request(`https://app.test/auth/login?next=${encodeURIComponent(next)}`, {}, dev)).headers.get("location");
+    expect(await login("/oauth/authorize?client_id=x")).toBe("/oauth/authorize?client_id=x");
+    expect(await login("//evil.test/")).toBe("/");
+    expect(await login("https://evil.test/")).toBe("/");
   });
 
   it("rejects a callback without a matching login cookie", async () => {

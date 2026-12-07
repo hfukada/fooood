@@ -7,6 +7,7 @@ import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
 import { deleteMyFood, listMyFoods, parseMyFood, saveMyFood } from "./myfoods";
+import { oauthProvider, oauthRoutes } from "./oauth";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
 const app = new Hono<Ctx>();
@@ -15,6 +16,7 @@ const app = new Hono<Ctx>();
 app.post("/discord/interactions", (c) => handleDiscord(c.req.raw, c.env, c.executionCtx));
 
 app.route("/auth", authRoutes);
+app.route("/oauth", oauthRoutes); // the MCP OAuth consent page; the rest of OAuth is in the provider below
 
 app.use("/api/*", async (c, next) => {
   const auth = await authenticate(c);
@@ -229,4 +231,10 @@ app.delete("/api/my-foods/:id", async (c) => {
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
-export default app;
+/** The web app alone, without OAuth or /mcp (tests call it directly). */
+export { app };
+
+// OAuthProvider serves /mcp (bearer token required), OAuth discovery, registration and tokens; everything else goes to app.
+export default {
+  fetch: (req: Request, env: Env, ctx: ExecutionContext) => oauthProvider(env, app).fetch(req, env, ctx),
+} satisfies ExportedHandler<Env>;
