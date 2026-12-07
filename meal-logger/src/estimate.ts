@@ -4,6 +4,7 @@ import { z } from "zod";
 import { model, type Env } from "./env";
 import { type Category, loadCategories } from "./foods";
 import { client, fallback, type ClientOptions } from "./llm";
+import { applyMyFoods, libraryForPrompt, listMyFoods, type MyFood } from "./myfoods";
 
 export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
@@ -23,6 +24,11 @@ const ItemBase = z.object({
   fiber_g: z.number(),
   calcium_mg: z.number().describe("Calcium in mg"),
   vitamin_k_mcg: z.number().describe("Vitamin K (K1 + K2) in micrograms"),
+});
+/** Library match, asked for only when the user has a library. Stored items keep these only when they matched (applyMyFoods). */
+const LibraryMatch = z.object({
+  my_food_id: z.string().describe("id of the matching entry in the user's own foods, or empty string if none matches"),
+  my_food_units: z.number().describe("How many of that entry's units this item is, e.g. 2 for two slices; 0 if no match"),
 });
 
 const MealBase = z.object({
@@ -45,13 +51,16 @@ const categoryEnum = (slugs: string[]) => {
   if (slugs.length === 0) throw new Error("No food categories to choose from");
   return z.enum(slugs as [string, ...string[]]).describe("Closest category; mixed_dishes for things that can't be split (pizza, burrito, curry), other only when nothing fits");
 };
-const mealEstimateSchema = (slugs: string[]) => MealBase.extend({ items: z.array(ItemBase.extend({ category: categoryEnum(slugs) })) });
+const mealEstimateSchema = (slugs: string[], withLibrary: boolean) => {
+  const item = ItemBase.extend({ category: categoryEnum(slugs) });
+  return MealBase.extend({ items: z.array(withLibrary ? item.extend(LibraryMatch.shape) : item) });
+};
 
-export type MealItem = z.infer<typeof ItemBase>;
+export type MealItem = z.infer<typeof ItemBase> & Partial<z.infer<typeof LibraryMatch>>;
 /** Items as saved. Meals logged before per-item details were tracked lack food, category, fiber, calcium and vitamin K until backfilled. */
 export type StoredItem = Omit<MealItem, ItemDetail> & Partial<Pick<MealItem, ItemDetail>>;
 type ItemDetail = "food" | "category" | "fiber_g" | "calcium_mg" | "vitamin_k_mcg";
-export type MealEstimate = z.infer<typeof MealBase>;
+export type MealEstimate = Omit<z.infer<typeof MealBase>, "items"> & { items: MealItem[] };
 export type EstimateResult = MealEstimate & { model: string };
 /** Nutrients added after launch are optional: older meals may not have them yet. */
 export type PreviousEstimate = Omit<MealEstimate, "notes" | "eaten_at_local" | "calcium_mg" | "vitamin_k_mcg" | "items"> &
@@ -67,6 +76,8 @@ export interface EstimateInput {
   correction?: string;
   /** User's local "now", so phrases like "lunch yesterday" resolve into eaten_at_local. */
   nowLocal?: string;
+  /** Whose "My foods" library to match items against. Omit to estimate without one. */
+  userId?: string;
 }
 
 export interface EstimateOptions extends ClientOptions {
@@ -85,13 +96,15 @@ Guidelines:
 - When revising a previous estimate, keep everything the user did not dispute and change only what their correction implies.
 - confidence is "high" for packaged foods or clearly identifiable simple meals, "medium" for typical plated meals, "low" when items or portions are hard to see.
 - If something is not food or the image is unusable, return zeros with confidence "low" and say why in notes.
-- eaten_at_local: only when the note says when the meal was eaten and the current local time is given; otherwise an empty string.`;
+- eaten_at_local: only when the note says when the meal was eaten and the current local time is given; otherwise an empty string.
+- When the user's own foods are listed, they are foods this user eats often, with exact per-unit values. Match an item to one when the note or photo names it (by name or alias) or it clearly looks like it (for example, sliced white bread when "Shokupan" is listed). For a match, set my_food_id and my_food_units (how many units, from the note, the photo or what the user usually has: 1 if unclear) and use units x the per-unit values; the user's values beat typical values. Otherwise set my_food_id to an empty string and my_food_units to 0.`;
 
 export async function estimateMeal(env: Env, input: EstimateInput, opts: EstimateOptions = {}): Promise<EstimateResult> {
   if (!input.imageBase64 && !input.note && !input.previous) {
     throw new Error("Need a photo, a note, or a previous estimate");
   }
-  if (env.MOCK_ESTIMATE === "1") return mockEstimate(input);
+  const library = input.userId ? await listMyFoods(env, input.userId) : [];
+  if (env.MOCK_ESTIMATE === "1") return mockEstimate(input, library);
   const { effort = "medium", ...clientOpts } = opts;
 
   const content: Anthropic.Beta.BetaContentBlockParam[] = [];
@@ -106,6 +119,7 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   if (input.note) lines.push(`User's note about this meal: ${input.note}`);
   if (input.previous) lines.push(`Previous estimate (JSON): ${JSON.stringify(input.previous)}`);
   if (input.correction) lines.push(`User's correction: ${input.correction}`);
+  if (library.length) lines.push(`User's own foods (JSON, values per unit): ${JSON.stringify(libraryForPrompt(library))}`);
   if (input.previous?.items.some((i) => i.category === undefined)) lines.push("Items in the previous estimate without food, category, fiber, calcium or vitamin K need those filled in.");
   if (!input.note && !input.previous) lines.push("Estimate the nutrition for the meal in this photo.");
   content.push({ type: "text", text: lines.join("\n\n") });
@@ -116,7 +130,7 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
     model: model(env),
     max_tokens: 16000,
     system: SYSTEM,
-    output_config: { effort, format: betaZodOutputFormat(mealEstimateSchema(slugs)) },
+    output_config: { effort, format: betaZodOutputFormat(mealEstimateSchema(slugs, library.length > 0)) },
     messages: [{ role: "user", content }],
   });
 
@@ -124,7 +138,7 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   if (response.stop_reason === "max_tokens") throw new Error("The estimate was cut off. Try again with a shorter note.");
   const parsed = response.parsed_output;
   if (!parsed) throw new Error(`Could not parse estimate (stop_reason: ${response.stop_reason})`);
-  return { ...normalize(parsed), model: response.model };
+  return { ...normalize({ ...parsed, items: applyMyFoods(parsed.items, library) }), model: response.model };
 }
 
 const r1 = (n: number) => Math.max(0, Math.round(n * 10) / 10);
@@ -145,9 +159,20 @@ export function normalize(e: MealEstimate): MealEstimate {
   return { ...e, items, ...sums };
 }
 
-function mockEstimate(input: EstimateInput): EstimateResult {
-  const half = /half/i.test(`${input.note ?? ""} ${input.correction ?? ""}`);
+/** Canned meal. Library foods named in the note (as "2 toast" or just "toast") are added as matched items, so the library path can be tested. */
+function mockEstimate(input: EstimateInput, library: MyFood[] = []): EstimateResult {
+  const text = `${input.correction ?? ""} ${input.note ?? ""}`; // correction first, so "it was 3 toast" wins over the note
+  const half = /half/i.test(text);
   const k = half ? 0.5 : 1;
+  const matched: MealItem[] = library.flatMap((f) => {
+    const names = [f.name, ...f.aliases.split(",")].map((s) => s.trim()).filter(Boolean);
+    for (const n of names) {
+      const m = text.match(new RegExp(`(?:(\\d+(?:\\.\\d+)?)\\s+)?${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i"));
+      if (m) return [{ name: f.name, food: "", category: "other", portion: f.unit, calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0,
+        fiber_g: 0, calcium_mg: 0, vitamin_k_mcg: 0, my_food_id: f.id, my_food_units: m[1] ? Number(m[1]) : 1 }];
+    }
+    return [];
+  });
   return {
     ...normalize({
       title: input.previous?.title || "Grilled chicken, rice and broccoli",
@@ -158,6 +183,7 @@ function mockEstimate(input: EstimateInput): EstimateResult {
           fiber_g: 0.6 * k, calcium_mg: 10 * k, vitamin_k_mcg: 0 },
         { name: "Steamed broccoli", food: "broccoli", category: "vegetables", portion: "1 cup", calories: 55, protein_g: 3.7, carbs_g: 11, fat_g: 0.6,
           fiber_g: 4.4, calcium_mg: 60, vitamin_k_mcg: 95 },
+        ...applyMyFoods(matched, library),
       ],
       calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0, calcium_mg: 0, vitamin_k_mcg: 0,
       confidence: "medium",

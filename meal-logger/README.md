@@ -12,6 +12,7 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 - Settings: weight, height, age, sex, training hours/week and an optional target weight calculate a low/high range per nutrient (`src/goals.ts`: Mifflin-St Jeor, IOC/ACSM sports guidance, US DRIs). Every number stays editable before saving.
 - Trends view: one chart per nutrient over 7/30/90 days with daily bars, a 7-day average and the goal line, plus a table view. Chart.js 4.6.2 is loaded from jsDelivr (with an integrity hash) only when Trends is opened.
 - Breakdowns view: any nutrient over a date range, summed or averaged per logged day, by day/week/month or in total, grouped by category, food, time of day or weekday, with filters on each (`GET /api/explore`; the work happens in `public/app.js`). `GET /api/foods` (`src/foods.ts`) remains for the Discord bot and API use.
+- My foods: a per-user library of foods eaten often, with exact nutrition per unit (e.g. "1 slice (6-slice loaf)", 160 kcal). Every estimate (web, Discord, photo or text, and revisions) gets the library; matched items carry `my_food_id` and `my_food_units`, and the server sets their numbers to units × the library values (`src/myfoods.ts`). Manage it in the My foods tab, or tap ＋ next to an item in a logged meal to save it. Library items show ★.
 - Installable to the phone home screen (web manifest), light and dark themes.
 - Every change to a meal (web or Discord) is recorded in `meal_edits` with before/after JSON and a reason.
 
@@ -23,15 +24,16 @@ src/auth.ts          Sign in with Google, session cookie, email allowlist, user 
 src/estimate.ts      estimateMeal(): Claude vision + structured output
 src/llm.ts           Anthropic client and refusal-fallback settings
 src/meals.ts         D1 meal helpers, with the meal_edits audit trail
+src/myfoods.ts       "My foods" library: CRUD and applying exact library values to estimated items
 src/time.ts          Time zone helpers for the bot
 src/discord/         Discord bot: signature check, commands, /ask chat tools, chat history
 scripts/             register-commands.ts (registers the bot's slash commands); backfill-items.ts (one-off, below); import-meals.ts
-migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges; 0005 food categories)
+migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges; 0005 food categories; 0006 poultry merged into meat; 0007 my_foods)
 public/              Static front end (no build step)
 test/                vitest unit + local D1 integration tests
 ```
 
-API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo, note, eaten_at), `POST /api/meals/:id/revise` ({correction}), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`.
+API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo, note, eaten_at), `POST /api/meals/:id/revise` ({correction}), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`, `GET /api/my-foods` ({foods, categories}), `POST /api/my-foods`, `PUT /api/my-foods/:id`, `DELETE /api/my-foods/:id`.
 
 Auth: `GET /auth/login`, `GET /auth/callback`, `GET /auth/logout`.
 

@@ -185,7 +185,15 @@ function mealCard(m) {
   const tbody = el.querySelector("tbody");
   for (const i of m.items || []) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${escapeHtml(i.name)}<small>${escapeHtml(i.portion || "")}</small></td><td>${r(i.calories)}</td><td>${r(i.protein_g)}</td><td>${r(i.carbs_g)}</td><td>${r(i.fat_g)}</td>`;
+    const mark = i.my_food_id
+      ? `<span class="mine" title="Exact values from My foods (${escapeHtml(String(i.my_food_units))} unit${i.my_food_units === 1 ? "" : "s"})">★</span>`
+      : `<button class="save-food" type="button" title="Save to My foods" aria-label="Save ${escapeHtml(i.name)} to My foods">＋</button>`;
+    tr.innerHTML = `<td>${escapeHtml(i.name)}${mark}<small>${escapeHtml(i.portion || "")}</small></td><td>${r(i.calories)}</td><td>${r(i.protein_g)}</td><td>${r(i.carbs_g)}</td><td>${r(i.fat_g)}</td>`;
+    const save = tr.querySelector(".save-food");
+    if (save) save.onclick = () => openMyFood(
+      { name: i.name, unit: i.portion || "1 serving", aliases: "", food: i.food ?? "", category: i.category ?? "other", ...Object.fromEntries(NUMERIC.map((k) => [k, i[k] ?? 0])) },
+      { hint: `Prefilled from this meal (${i.portion || "one portion"}). Set the numbers for one unit.`, onSaved: (f) => setStatus(`Saved “${f.name}” to My foods. New meals will use its numbers.`) },
+    );
     tbody.append(tr);
   }
   if (!m.items?.length) el.querySelector(".items").hidden = true;
@@ -343,8 +351,8 @@ function loadChartJs() {
   });
 }
 
-// Views: feed (default), trends and breakdowns.
-const VIEWS = { feed: "feed", trends: "trends", breakdowns: "explore" }; // view name -> <main> id
+// Views: feed (default), trends, breakdowns and my foods.
+const VIEWS = { feed: "feed", trends: "trends", breakdowns: "explore", myfoods: "myfoods" }; // view name -> <main> id
 let view = "feed";
 function showView(v) {
   view = v;
@@ -353,6 +361,7 @@ function showView(v) {
   history.replaceState(null, "", v === "feed" ? location.pathname : `#${v}`);
   if (v === "trends") loadTrends();
   else if (v === "breakdowns") { explore.key = ""; loadExplore(); } // refetch on entry so new meals show
+  else if (v === "myfoods") loadMyFoods();
   else if (!feed.today) initFeed(); // first visit; afterwards the loaded feed is kept
   else { feed.label = ""; syncHeader(); if (!feed.loading) loadMore(); }
 }
@@ -775,6 +784,62 @@ $("xClearAll").onclick = () => { for (const k of Object.keys(explore.draft)) exp
 $("xFilters").onclose = () => {
   if ($("xFilters").returnValue !== "apply") return;
   xs.filters = explore.draft; saveX(); syncXControls(); renderExplore();
+};
+
+// ---------- My foods: the user's library of exact per-unit values ----------
+const myFoods = { foods: null, categories: [], id: null, onSaved: null };
+const r1 = (n) => Math.round((n ?? 0) * 10) / 10;
+const setMf = (msg, err = false) => { $("mfStatus").textContent = msg; $("mfStatus").classList.toggle("error", err); };
+const setMfForm = (msg, err = false) => { $("mfFormStatus").textContent = msg; $("mfFormStatus").classList.toggle("error", err); };
+
+async function loadMyFoods() {
+  try { Object.assign(myFoods, await api("/api/my-foods")); setMf(""); renderMyFoods(); }
+  catch (e) { setMf(e.message, true); }
+}
+
+function renderMyFoods() {
+  const ul = $("mfList");
+  ul.replaceChildren();
+  if (!myFoods.foods.length) { ul.innerHTML = `<li class="muted">No foods yet. Add one, or tap ＋ next to an item in a logged meal.</li>`; return; }
+  for (const f of myFoods.foods) {
+    const li = document.createElement("li");
+    li.innerHTML = `<button type="button"><span class="mf-name">${escapeHtml(f.name)}<small>${escapeHtml(f.unit)} · P ${r1(f.protein_g)} · C ${r1(f.carbs_g)} · F ${r1(f.fat_g)}${f.aliases ? ` · also ${escapeHtml(f.aliases)}` : ""}</small></span><span class="mf-kcal">${r(f.calories)} kcal</span></button>`;
+    li.firstElementChild.onclick = () => openMyFood(f, { id: f.id });
+    ul.append(li);
+  }
+}
+
+/** Opens the editor for a library entry (id given) or a new one prefilled from `f`. */
+async function openMyFood(f, { id = null, hint = "", onSaved = null } = {}) {
+  if (!myFoods.foods) await loadMyFoods();
+  Object.assign(myFoods, { id, onSaved });
+  const form = $("mfForm");
+  form.category.innerHTML = myFoods.categories.map((c) => `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.label)}</option>`).join("");
+  for (const k of ["name", "unit", "aliases", "food", "category"]) form[k].value = f?.[k] ?? "";
+  if (!form.category.value) form.category.value = "other";
+  for (const k of NUMERIC) form[k].value = f?.[k] == null ? "" : r1(f[k]);
+  $("mfTitle").textContent = id ? "Edit food" : "Add food";
+  $("mfDelete").hidden = !id;
+  setMfForm(hint);
+  $("mfDialog").showModal();
+}
+
+$("mfAdd").onclick = () => openMyFood(null);
+$("mfForm").onsubmit = async (e) => {
+  if (e.submitter?.value !== "save") return;
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData($("mfForm")));
+  try {
+    const saved = myFoods.id ? await jsonPost(`/api/my-foods/${myFoods.id}`, body, "PUT") : await jsonPost("/api/my-foods", body);
+    $("mfDialog").close();
+    myFoods.onSaved?.(saved);
+    await loadMyFoods();
+  } catch (err) { setMfForm(err.message, true); }
+};
+$("mfDelete").onclick = async () => {
+  if (!confirm(`Delete “${$("mfForm").name.value}” from My foods? Logged meals keep their numbers.`)) return;
+  try { await api(`/api/my-foods/${myFoods.id}`, { method: "DELETE" }); $("mfDialog").close(); await loadMyFoods(); }
+  catch (err) { setMfForm(err.message, true); }
 };
 
 function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }

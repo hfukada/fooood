@@ -186,7 +186,7 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
       const m = await getMeal(env, userId, str(input.meal_id, "meal_id"));
       if (!m) throw new Error("No meal with that id");
       const correction = str(input.correction, "correction");
-      const est = await estimateMeal(env, { note: m.note ?? undefined, previous: rowToEstimate(m), correction }, BOT_LLM);
+      const est = await estimateMeal(env, { note: m.note ?? undefined, previous: rowToEstimate(m), correction, userId }, BOT_LLM);
       const after = await applyEstimate(env, userId, m.id, est, { reason: `re-estimate: ${correction}`, source: "discord" });
       if (!after) throw new Error("No meal with that id");
       return { before: view(m, zone), after: { ...view(after, zone), items: est.items }, assumptions: est.notes };
@@ -216,7 +216,7 @@ export async function runTool(env: Env, userId: string, name: string, input: Rec
         if (!d) throw new Error("eaten_at_local must be YYYY-MM-DDTHH:MM or empty");
         when = d;
       }
-      const est = await estimateMeal(env, { note: description }, BOT_LLM);
+      const est = await estimateMeal(env, { note: description, userId }, BOT_LLM);
       const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: when.toISOString(), note: description, source: "discord" }, est, "added from chat");
       return { ...view(meal, zone), assumptions: est.notes };
     }

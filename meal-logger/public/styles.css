@@ -170,6 +170,22 @@ button.link { background: none; border: 0; padding: 0; color: inherit; font: inh
 .x-tabs b { float: right; color: var(--accent); }
 .x-pane { display: grid; align-content: start; gap: 8px; min-width: 0; }
 .row.start { justify-content: flex-start; margin: 0; }
+
+/* My foods */
+.mf-head { display: flex; gap: 12px; align-items: flex-start; }
+.mf-head p { margin: 0; flex: 1; font-size: .9rem; }
+.mf-list { list-style: none; margin: 10px 0 0; padding: 0; }
+.mf-list li { border-top: 1px solid var(--line); }
+.mf-list button { display: flex; gap: 12px; width: 100%; padding: 10px 0; background: none; border: 0; color: inherit; text-align: left; align-items: baseline; }
+.mf-list .mf-name { flex: 1; min-width: 0; }
+.mf-list small { display: block; color: var(--muted); font-size: .8rem; }
+.mf-list .mf-kcal { font-weight: 700; white-space: nowrap; }
+.mf-hint { margin: 4px 0 -4px; font-size: .85rem; }
+#mfForm .row #mfDelete { margin-right: auto; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+/* Item rows in a meal: library marker and "save to My foods" */
+.items .mine { color: var(--accent); margin-left: 4px; font-size: .8rem; }
+.items .save-food { padding: 0 6px; margin-left: 4px; font-size: .8rem; border-radius: 6px; border: 1px solid var(--line); background: none; color: var(--muted); }
 .x-list { display: grid; max-height: 45vh; overflow-y: auto; }
 .x-list label { display: flex; align-items: center; gap: 8px; padding: 6px 2px; font-size: .9rem; color: var(--text); border-bottom: 1px solid var(--line); }
 .x-list input { width: auto; margin: 0; }

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import type { Env, User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
 import { estimateMeal, isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
@@ -6,6 +6,7 @@ import { applyEstimate, deleteMeal, getMeal, insertMeal, listMeals, rowToEstimat
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
+import { deleteMyFood, listMyFoods, parseMyFood, saveMyFood } from "./myfoods";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
 const app = new Hono<Ctx>();
@@ -139,7 +140,7 @@ app.post("/api/meals", async (c) => {
   }
   if (!imageBase64 && !note) return c.json({ error: "Add a photo or a note" }, 400);
 
-  const estimate = await estimateMeal(c.env, { imageBase64, mediaType, note: note ?? undefined });
+  const estimate = await estimateMeal(c.env, { imageBase64, mediaType, note: note ?? undefined, userId: user.id });
 
   const row = await insertMeal(c.env, { id: crypto.randomUUID(), userId: user.id, eatenAt, note, source: "web" }, estimate, "logged from web");
   return c.json({ ...toApi(row), notes: estimate.notes }, 201);
@@ -158,6 +159,7 @@ app.post("/api/meals/:id/revise", async (c) => {
     note: meal.note ?? undefined,
     previous: rowToEstimate(meal),
     correction: correction.trim(),
+    userId: user.id,
   });
   const row = await applyEstimate(c.env, user.id, meal.id, estimate, { reason: `revise: ${correction.trim()}`, source: "web" });
   if (!row) return c.json({ error: "Not found" }, 404);
@@ -184,6 +186,30 @@ app.delete("/api/meals/:id", async (c) => {
   const user = c.get("user");
   const gone = await deleteMeal(c.env, user.id, c.req.param("id"), { reason: "deleted in web app", source: "web" });
   if (!gone) return c.json({ error: "Not found" }, 404);
+  return c.body(null, 204);
+});
+
+// "My foods" library: foods the user eats often, with exact per-unit nutrition. Estimates match items against it.
+// GET also returns the category list for the editor's dropdown.
+app.get("/api/my-foods", async (c) => {
+  const [foods, categories] = await Promise.all([listMyFoods(c.env, c.get("user").id), loadCategories(c.env)]);
+  return c.json({ foods, categories });
+});
+
+const saveFood = async (c: Context<Ctx>, id?: string) => {
+  try {
+    const slugs = (await loadCategories(c.env)).map((x) => x.slug);
+    const saved = await saveMyFood(c.env, c.get("user").id, parseMyFood(await c.req.json(), slugs), id);
+    return saved ? c.json(saved, id ? 200 : 201) : c.json({ error: "Not found" }, 404);
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+};
+app.post("/api/my-foods", (c) => saveFood(c));
+app.put("/api/my-foods/:id", (c) => saveFood(c, c.req.param("id")));
+app.delete("/api/my-foods/:id", async (c) => {
+  if (!(await deleteMyFood(c.env, c.get("user").id, c.req.param("id")))) return c.json({ error: "Not found" }, 404);
   return c.body(null, 204);
 });
 

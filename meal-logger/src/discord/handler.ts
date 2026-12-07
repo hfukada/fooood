@@ -86,7 +86,7 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
   const now = new Date();
   const est = await estimateMeal(env, {
     imageBase64: image ? toBase64(image.bytes) : undefined, mediaType: image?.mediaType, note: note ?? undefined,
-    nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`,
+    nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`, userId,
   }, BOT_LLM);
   const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
   const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: eatenAt.toISOString(), note, source: "discord" }, est, "logged from Discord");

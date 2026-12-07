@@ -18,6 +18,7 @@
       <button class="small" data-view="feed" aria-pressed="true">Meals</button>
       <button class="small" data-view="trends" aria-pressed="false">Trends</button>
       <button class="small" data-view="breakdowns" aria-pressed="false">Breakdowns</button>
+      <button class="small" data-view="myfoods" aria-pressed="false">My foods</button>
     </nav>
   </header>
 
@@ -114,6 +115,46 @@
       <p id="xNote" class="muted food-note"></p>
     </section>
   </main>
+
+  <main id="myfoods" hidden>
+    <section class="card">
+      <div class="mf-head">
+        <p class="muted">Foods you eat often, with exact numbers per unit. Estimates use these values whenever a meal includes one.</p>
+        <button id="mfAdd" class="primary small" type="button">Add food</button>
+      </div>
+      <p id="mfStatus" class="status" role="status"></p>
+      <ul id="mfList" class="mf-list"></ul>
+    </section>
+  </main>
+
+  <dialog id="mfDialog">
+    <form method="dialog" id="mfForm">
+      <h2 id="mfTitle">Add food</h2>
+      <label>Name <input name="name" required maxlength="200" placeholder="Shokupan toast" /></label>
+      <label>One unit is <input name="unit" required maxlength="200" placeholder="1 slice (6-slice loaf)" /></label>
+      <label>Other names <input name="aliases" maxlength="200" placeholder="toast, shokupan (comma-separated)" /></label>
+      <div class="grid2">
+        <label>Generic food <input name="food" maxlength="200" placeholder="white bread" /></label>
+        <label>Category <select name="category"></select></label>
+      </div>
+      <p class="muted mf-hint">Nutrition per unit</p>
+      <div class="edit"><div class="grid">
+        <label>kcal <input name="calories" type="number" inputmode="decimal" step="any" min="0" required /></label>
+        <label>Protein <input name="protein_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Carbs <input name="carbs_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Fat <input name="fat_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Fiber <input name="fiber_g" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Calcium mg <input name="calcium_mg" type="number" inputmode="decimal" step="any" min="0" /></label>
+        <label>Vit K µg <input name="vitamin_k_mcg" type="number" inputmode="decimal" step="any" min="0" /></label>
+      </div></div>
+      <p id="mfFormStatus" class="status" role="status"></p>
+      <div class="row">
+        <button type="button" id="mfDelete" class="danger">Delete</button>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="save" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="xFilters">
     <form method="dialog" class="x-filter-form">
