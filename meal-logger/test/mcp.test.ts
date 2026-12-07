@@ -180,6 +180,14 @@ describe("mcp tools", () => {
     expect(edits.results.map((r: any) => r.action)).toEqual(["create", "update", "update", "update", "delete"]);
   });
 
+  it("refuses image_url outside Discord's hosts", async () => {
+    const r = await tool(token, "log_meal", { image_url: "https://evil.example/a.jpg" });
+    expect(r.isError).toBe(true);
+    expect(r.data.error).toMatch(/discordapp/);
+    const both = await tool(token, "log_meal", { image_url: "https://cdn.discordapp.com/a.jpg", image_base64: "AAAA" });
+    expect(both.data.error).toMatch(/not both/);
+  });
+
   it("can't touch someone else's meal", async () => {
     expect((await tool(token, "get_meal", { id: "x" })).isError).toBe(true);
     expect((await tool(token, "update_meal", { id: "x", calories: 1 })).isError).toBe(true);

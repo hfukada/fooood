@@ -10,8 +10,9 @@ import { mayUse } from "./auth";
 import { type Env, tz, type User } from "./env";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from "./estimate";
 import { foodStats, GROUPS, loadCategories, parseFoodQuery } from "./foods";
+import { fetchImageUrl, IMAGE_HOSTS } from "./imageurl";
 import { InputError, NUTRIENTS, parseGoals, parseProfile, suggestGoals } from "./goals";
-import { deleteMeal, editItem, getMeal, parseItemEdit } from "./meals";
+import { deleteMeal, editItem, getMeal, parseItemEdit, toBase64 } from "./meals";
 import { deleteMyFood, listMyFoods, parseMyFood, saveMyFood } from "./myfoods";
 import { dailyTotals, dayRange, MAX_DAYS, mealsInRange, mealView, summarize, userGoals } from "./stats";
 import { localDate, parseLocalDateTime } from "./time";
@@ -165,11 +166,19 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
       note: z.string().max(2000).optional().describe("What was eaten, e.g. \"2 slices of shokupan with butter, black coffee\""),
       image_base64: z.string().optional().describe("Photo of the meal, base64 (at most 5 MB decoded)"),
       media_type: z.enum(IMAGE_TYPES).optional().describe("The photo's type; defaults to image/jpeg"),
+      image_url: z.string().max(4000).optional().describe(
+        `Photo of the meal by link instead of base64: a Discord attachment URL (${IMAGE_HOSTS.join(" or ")}), passed exactly as given`),
       eaten_at: z.string().optional().describe(`When it was eaten: local time YYYY-MM-DDTHH:MM in ${zone}, or ISO 8601 with an offset. Defaults to now.`),
     },
     annotations: additive,
-  }, tool(async ({ note, image_base64, media_type, eaten_at }) => {
+  }, tool(async ({ note, image_base64, media_type, image_url, eaten_at }) => {
+    if (image_base64 && image_url) throw new InputError("Send image_base64 or image_url, not both");
     if (image_base64 && image_base64.length * 0.75 > MAX_IMAGE_BYTES) throw new InputError("Photo is larger than 5 MB");
+    if (image_url) {
+      const img = await fetchImageUrl(image_url);
+      image_base64 = toBase64(img.bytes);
+      media_type = img.mediaType;
+    }
     const r = await logMeal(env, user.id, {
       imageBase64: image_base64 || undefined, mediaType: image_base64 ? media_type ?? "image/jpeg" : undefined,
       note: note?.trim() || null, eatenAt: eatenAt(eaten_at, zone), source: "mcp",
