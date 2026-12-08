@@ -216,10 +216,23 @@
       <h2>Edit item</h2>
       <label>Name <input name="name" required maxlength="200" /></label>
       <div class="grid2">
-        <label>Amount <input name="units" type="number" inputmode="decimal" step="any" min="0" required /></label>
-        <label>Portion <input name="portion" maxlength="200" /></label>
+        <div>
+          <label for="itemSize">Per portion</label>
+          <div class="size-row">
+            <input id="itemSize" name="size" type="number" inputmode="decimal" step="any" min="0" required />
+            <select name="unit" aria-label="Unit"><option value="g">g</option><option value="units">units</option></select>
+          </div>
+        </div>
+        <div>
+          <label for="itemCount">Portions</label>
+          <div class="count-row">
+            <button type="button" id="itemLess" class="small" aria-label="Fewer portions">−</button>
+            <input id="itemCount" name="count" type="number" inputmode="decimal" step="any" min="0" required />
+            <button type="button" id="itemMore" class="small" aria-label="More portions">+</button>
+          </div>
+        </div>
       </div>
-      <p class="muted mf-hint">Changing the amount scales every number. Typing a number sets just that one.</p>
+      <p id="itemHint" class="muted mf-hint">Changing the number of portions scales every number. Typing a number sets just that one.</p>
       <div class="edit"><div class="grid">
         <label>kcal <input name="calories" type="number" inputmode="decimal" step="any" min="0" /></label>
         <label>Protein <input name="protein_g" type="number" inputmode="decimal" step="any" min="0" /></label>

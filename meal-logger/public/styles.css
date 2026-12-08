@@ -14,6 +14,10 @@
 #loader img { width: 96px; height: 96px; border-radius: 22px; animation: spin 1s linear infinite; }
 #loader.done { opacity: 0; pointer-events: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes slide-in-right { from { transform: translateX(32px); opacity: 0; } }
+@keyframes slide-in-left { from { transform: translateX(-32px); opacity: 0; } }
+main.slide-in-right { animation: slide-in-right .22s ease-out; }
+main.slide-in-left { animation: slide-in-left .22s ease-out; }
 body { margin: 0; background: var(--bg); color: var(--text); padding-top: env(safe-area-inset-top); }
 main { max-width: 560px; margin: 0 auto; padding: 8px 12px calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom)); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgb(10 143 145 / .06); padding: 14px; margin: 10px 0; }
@@ -244,6 +248,10 @@ button.link { background: none; border: 0; padding: 0; color: inherit; font: inh
 .mf-list .mf-kcal { font-weight: 700; white-space: nowrap; }
 .mf-hint { margin: 4px 0 -4px; font-size: .85rem; }
 #mfForm .row #mfDelete { margin-right: auto; }
+.size-row { display: grid; grid-template-columns: 1fr 5.5em; gap: 6px; }
+.count-row { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; }
+.count-row button.small { min-width: 40px; padding: 8px; font-size: 1.1rem; }
+.size-row input, .size-row select, .count-row input { min-width: 0; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 /* Item rows in a meal: library marker and "save to My foods" */
 .items .mine { color: var(--accent); margin-left: 4px; font-size: .8rem; }

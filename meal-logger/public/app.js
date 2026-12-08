@@ -506,6 +506,65 @@ function showView(v) {
   return loadMore();
 }
 for (const b of document.querySelectorAll(".tabbar [data-view]")) b.onclick = () => showView(b.dataset.view);
+
+// Swipe left/right on a view to move to the next/previous tab, in tab-bar order.
+// Skipped: swipes starting near the screen edges (browser back gesture), on form fields,
+// or inside anything that scrolls sideways; mostly-vertical movement stays a scroll.
+const VIEW_ORDER = [...document.querySelectorAll(".tabbar [data-view]")].map((b) => b.dataset.view);
+const SWIPE_MIN = 60, SWIPE_EDGE = 20, reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const swipe = { el: null, x: 0, y: 0, dx: 0, axis: "" };
+function scrollsSideways(el) {
+  for (; el && el !== document.body; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
+  }
+  return false;
+}
+function swipeTarget(dx) {
+  const i = VIEW_ORDER.indexOf(view) + (dx < 0 ? 1 : -1);
+  return VIEW_ORDER[i] ?? null;
+}
+function endSwipe(commit) {
+  const { el, dx, axis } = swipe;
+  swipe.el = null;
+  if (!el) return;
+  el.style.transition = "transform .2s ease";
+  el.style.transform = "";
+  el.addEventListener("transitionend", () => { el.style.transition = ""; }, { once: true });
+  const to = commit && axis === "x" && Math.abs(dx) >= SWIPE_MIN ? swipeTarget(dx) : null;
+  if (!to) return;
+  showView(to);
+  if (reduceMotion.matches) return;
+  const next = $(VIEWS[to]);
+  next.classList.remove("slide-in-left", "slide-in-right");
+  void next.offsetWidth; // restart the animation
+  next.classList.add(dx < 0 ? "slide-in-right" : "slide-in-left");
+  next.addEventListener("animationend", () => next.classList.remove("slide-in-left", "slide-in-right"), { once: true });
+}
+document.addEventListener("touchstart", (e) => {
+  swipe.el = null;
+  if (e.touches.length !== 1) return;
+  const t = e.touches[0], main = e.target.closest?.("main");
+  if (!main || t.clientX < SWIPE_EDGE || t.clientX > innerWidth - SWIPE_EDGE) return;
+  if (e.target.closest("input, select, textarea, [contenteditable]") || scrollsSideways(e.target)) return;
+  Object.assign(swipe, { el: main, x: t.clientX, y: t.clientY, dx: 0, axis: "" });
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (!swipe.el || e.touches.length !== 1) return endSwipe(false);
+  const t = e.touches[0], dx = t.clientX - swipe.x, dy = t.clientY - swipe.y;
+  if (!swipe.axis) {
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+    swipe.axis = Math.abs(dx) > Math.abs(dy) * 1.5 ? "x" : "y";
+  }
+  if (swipe.axis !== "x") { swipe.el = null; return; }
+  swipe.dx = dx;
+  if (reduceMotion.matches) return;
+  // Nudge the view with the finger: damped, and weaker when there is no tab that way.
+  const pull = Math.sign(dx) * Math.min(Math.abs(dx) * (swipeTarget(dx) ? 0.3 : 0.1), 48);
+  swipe.el.style.transition = "";
+  swipe.el.style.transform = `translateX(${pull}px)`;
+}, { passive: true });
+document.addEventListener("touchend", () => endSwipe(true));
+document.addEventListener("touchcancel", () => endSwipe(false));
 for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); loadTrends(); };
 const markRange = () => { for (const b of document.querySelectorAll(".ranges button")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === trends.days)); };
 
@@ -1001,25 +1060,65 @@ $("mfDelete").onclick = async () => {
 };
 
 // ---------- Item editor: hand edits of one item in a meal ----------
-// Changing the amount scales every number from the last value it had (estimated or typed), so typed numbers scale too.
+// An item is a number of portions of a portion size (grams or units): "2 × 150 g", "0.5 × 1 unit". The portion shown in the meal is made from them.
+// Changing the number of portions scales every number from the last value it had (estimated or typed); the portion size and unit only describe a portion.
 // Typing a number sets that number; it also unlinks a My foods item, since the numbers no longer come from the library.
-const itemEd = { meal: null, index: -1, item: null, base: {}, amount: 1, typed: false };
+const itemEd = { meal: null, index: -1, item: null, base: {}, unit: "units", count: 1, typed: false, resized: false, orig: null };
 const MEASURE = /^(g|grams?|kg|mg|ml|l|liters?|litres?|oz|ounces?|lbs?|pounds?|cups?|tbsp|tsp|tablespoons?|teaspoons?)\b/i;
 const parsePortion = (p) => { const m = String(p ?? "").match(/^\s*(\d+(?:\.\d+)?)\s*(.*)$/); return m ? { n: Number(m[1]), rest: m[2].trim() } : null; };
+/** Grams in a portion such as "150 g" or "0.2 kg"; null for anything else. */
+const gramsIn = (p) => {
+  const pp = parsePortion(p);
+  if (pp && /^(g|grams?)$/i.test(pp.rest)) return pp.n;
+  if (pp && /^kg$/i.test(pp.rest)) return pp.n * 1000;
+  return null;
+};
+const r2 = (n) => Math.round(n * 100) / 100;
+const sizeText = (size, unit) => (unit === "g" ? `${size} g` : `${size} unit${size === 1 ? "" : "s"}`);
+const portionText = (count, size, unit) => (count === 1 ? "" : `${count} × `) + sizeText(size, unit);
+const COUNT_STEP = 0.25;
 const setItemStatus = (msg, err = false) => { $("itemStatus").textContent = msg; $("itemStatus").classList.toggle("error", err); };
-const itemAmount = () => Number($("itemForm").units.value);
+const itemSize = () => Number($("itemForm").size.value);
+const itemCount = () => Number($("itemForm").count.value);
+const itemTotal = () => itemSize() * itemCount();
 
-/**
- * What one My foods unit is for this item, and how many of them the item is.
- * Countable portions ("2 slices") save per piece; weights, volumes and vague portions ("150 g", "a bowl") save the whole portion as one unit.
- */
-function myFoodUnits() {
-  const form = $("itemForm"), i = itemEd.item, amount = itemAmount();
+/** Portion size, unit and count an item opens with: from its portion text ("2 × 150 g", "150 g", "2 slices") or its My foods link. */
+function startPortion(i) {
   const lib = i.my_food_id && myFoods.foods?.find((f) => f.id === i.my_food_id);
-  if (lib) return { unit: lib.unit, units: amount };
-  const pp = parsePortion(form.portion.value);
-  if (pp && pp.rest && !MEASURE.test(pp.rest)) return { unit: `1 ${pp.n === 1 ? pp.rest : pp.rest.replace(/^(\S+?)s\b/, "$1")}`, units: amount };
-  return { unit: form.portion.value.trim() || "1 serving", units: 1 };
+  if (lib) {
+    const g = gramsIn(lib.unit);
+    return g ? { size: g, unit: "g", count: i.my_food_units } : { size: 1, unit: "units", count: i.my_food_units };
+  }
+  const m = String(i.portion ?? "").match(/^\s*(\d+(?:\.\d+)?)\s*[×x]\s*(.*)$/);
+  const count = m ? Number(m[1]) : 1, rest = m ? m[2] : i.portion;
+  const g = gramsIn(rest);
+  if (g) return { size: r2(g), unit: "g", count };
+  const pp = parsePortion(rest);
+  if (pp && /^units?$/i.test(pp.rest)) return { size: pp.n, unit: "units", count };
+  return { size: 1, unit: "units", count: r2(count * (pp?.n ?? 1)) }; // "2 slices", "1.5 cup": portions of one
+}
+
+/** What one My foods unit is by default: one portion in grams, the library unit, or a piece of the original portion ("2 slices" -> "1 slice"). */
+function defaultMyFoodUnit() {
+  const i = itemEd.item, lib = i.my_food_id && myFoods.foods?.find((f) => f.id === i.my_food_id);
+  if (itemEd.unit === "g") return itemSize() > 0 ? `${itemSize()} g` : "100 g";
+  if (lib && !gramsIn(lib.unit)) return lib.unit;
+  const pp = parsePortion(i.portion);
+  if (pp && pp.rest && !MEASURE.test(pp.rest) && !/^(units?|[×x])/i.test(pp.rest)) return `1 ${pp.n === 1 ? pp.rest : pp.rest.replace(/^(\S+?)s\b/, "$1")}`;
+  return "1 serving";
+}
+
+/** How many My foods units this item is when saved: grams / unit grams, or units. A non-gram unit for a weighed item is one portion. */
+function saveUnits() {
+  if (itemEd.unit !== "g") return itemTotal();
+  const g = gramsIn($("itemForm").my_food_unit.value);
+  return g ? itemTotal() / g : itemCount();
+}
+
+/** How many units of its linked My foods entry the item still is, or null when the portion size changed (the link can't follow). */
+function libUnits() {
+  const o = itemEd.orig;
+  return itemEd.resized ? null : (o.units * itemCount()) / o.count;
 }
 
 function syncItemSave() {
@@ -1028,7 +1127,7 @@ function syncItemSave() {
   $("itemSaveLabel").textContent = existing ? `Also update “${existing.name}” in My foods` : "Also save to My foods";
   $("itemSaveBox").hidden = !form.save_my_food.checked;
   if (!form.save_my_food.checked) return;
-  const units = itemEd.unitsForSave ?? 1;
+  const units = saveUnits() || 1;
   const per = (k) => (form[k].value === "" ? 0 : Number(form[k].value) / units);
   $("itemPerUnit").textContent = `Per unit: ${r(per("calories"))} kcal · P ${r1(per("protein_g"))} · C ${r1(per("carbs_g"))} · F ${r1(per("fat_g"))}` +
     (units === 1 ? "" : ` (this item is ${r1(units)} units)`);
@@ -1036,55 +1135,76 @@ function syncItemSave() {
 
 async function openItem(meal, index) {
   const i = meal.items[index], form = $("itemForm");
-  const pp = parsePortion(i.portion);
-  const amount = i.my_food_id ? i.my_food_units : pp?.n ?? 1;
-  Object.assign(itemEd, { meal, index, item: i, amount, typed: false, base: {}, unitsForSave: 1 });
-  form.elements.namedItem("name").value = i.name;
-  form.portion.value = i.portion ?? "";
-  form.units.value = amount;
-  for (const k of NUMERIC) { form[k].value = i[k] == null ? "" : r1(i[k]); itemEd.base[k] = { v: i[k] ?? null, a: amount }; }
-  form.save_my_food.checked = false;
-  setItemStatus("");
   if (!myFoods.foods) await loadMyFoods(); // for the library unit and the "update" label
-  const u = myFoodUnits();
-  form.my_food_unit.value = u.unit;
-  itemEd.unitsForSave = u.units;
+  const { size, unit, count } = startPortion(i);
+  Object.assign(itemEd, { meal, index, item: i, unit, count, typed: false, resized: false, base: {}, orig: { count, units: i.my_food_units } });
+  form.elements.namedItem("name").value = i.name;
+  form.size.value = size;
+  form.unit.value = unit;
+  form.count.value = count;
+  for (const k of NUMERIC) { form[k].value = i[k] == null ? "" : r1(i[k]); itemEd.base[k] = { v: i[k] ?? null, a: count }; }
+  form.save_my_food.checked = false;
+  form.my_food_unit.value = defaultMyFoodUnit();
+  setItemStatus("");
   syncItemSave();
   $("itemDialog").showModal();
 }
 
-$("itemForm").units.oninput = () => {
-  const form = $("itemForm"), a = itemAmount();
-  if (!(a > 0)) return;
-  for (const k of NUMERIC) { const b = itemEd.base[k]; if (b.v != null) form[k].value = r1((b.v * a) / b.a); }
-  const pp = parsePortion(form.portion.value); // "2 slices" follows the amount when it said the old amount
-  if (pp && pp.n === itemEd.amount) form.portion.value = form.portion.value.replace(/^\s*\d+(?:\.\d+)?/, String(a));
-  itemEd.amount = a;
-  itemEd.unitsForSave = myFoodUnits().units;
+/** Applies a new number of portions: scales the numbers. */
+function applyCount() {
+  const form = $("itemForm"), c = itemCount();
+  if (!(c > 0)) return;
+  for (const k of NUMERIC) { const b = itemEd.base[k]; if (b.v != null) form[k].value = r1((b.v * c) / b.a); }
+  itemEd.count = c;
+  syncItemSave();
+}
+
+$("itemForm").count.oninput = applyCount;
+$("itemForm").size.oninput = () => {
+  itemEd.resized = true;
+  if (itemEd.unit === "g") $("itemForm").my_food_unit.value = defaultMyFoodUnit();
+  syncItemSave();
+};
+const stepCount = (dir) => {
+  const form = $("itemForm"), c = itemCount() || 1;
+  const next = r2((dir > 0 ? Math.floor(c / COUNT_STEP + 1e-9) + 1 : Math.ceil(c / COUNT_STEP - 1e-9) - 1) * COUNT_STEP);
+  if (!(next > 0)) return;
+  form.count.value = next;
+  applyCount();
+};
+$("itemLess").onclick = () => stepCount(-1);
+$("itemMore").onclick = () => stepCount(1);
+$("itemForm").unit.onchange = () => {
+  const form = $("itemForm");
+  itemEd.unit = form.unit.value;
+  itemEd.resized = true;
+  form.my_food_unit.value = defaultMyFoodUnit();
+  form.size.select();
   syncItemSave();
 };
 for (const k of NUMERIC) {
   $("itemForm")[k].oninput = () => {
     const v = $("itemForm")[k].value;
-    itemEd.base[k] = { v: v === "" ? null : Number(v), a: itemAmount() || 1 };
+    itemEd.base[k] = { v: v === "" ? null : Number(v), a: itemCount() || itemEd.count };
     itemEd.typed = true;
     syncItemSave();
   };
 }
 $("itemForm").elements.namedItem("name").oninput = syncItemSave;
-$("itemForm").portion.oninput = () => { itemEd.unitsForSave = myFoodUnits().units; syncItemSave(); };
+$("itemForm").my_food_unit.oninput = syncItemSave;
 $("itemForm").save_my_food.onchange = syncItemSave;
 
 $("itemForm").onsubmit = async (e) => {
   if (e.submitter?.value !== "save") return;
   e.preventDefault();
   const form = $("itemForm"), save = form.save_my_food.checked;
+  const keep = !save && itemEd.item.my_food_id && !itemEd.typed && libUnits();
   const body = {
-    name: form.elements.namedItem("name").value, portion: form.portion.value, units: itemAmount(),
-    library: save ? "save" : itemEd.item.my_food_id && !itemEd.typed ? "keep" : "drop",
+    name: form.elements.namedItem("name").value, portion: portionText(itemCount(), itemSize(), itemEd.unit),
+    library: save ? "save" : keep ? "keep" : "drop", units: save ? saveUnits() : keep || itemTotal(),
     ...Object.fromEntries(NUMERIC.map((k) => [k, form[k].value === "" ? null : Number(form[k].value)])),
   };
-  if (save) Object.assign(body, { my_food_unit: form.my_food_unit.value, units: itemEd.unitsForSave });
+  if (save) body.my_food_unit = form.my_food_unit.value;
   try {
     const { my_food, ...updated } = await jsonPost(`/api/meals/${itemEd.meal.id}/items/${itemEd.index}`, body, "PUT");
     $("itemDialog").close();

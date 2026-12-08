@@ -16,7 +16,7 @@ const ItemBase = z.object({
   name: z.string().describe("Display name, as specific as useful, e.g. 'Häagen-Dazs vanilla ice cream'"),
   food: z.string().describe("Generic food name for grouping: lowercase, singular, no brand, size or cooking detail, e.g. 'ice cream', 'white rice', 'milk', 'chicken breast'"),
   category: z.string(),
-  portion: z.string().describe("Estimated amount, e.g. '1 cup', '150 g', '2 slices'"),
+  portion: z.string().describe("Estimated amount, either grams ('150 g') or a count ('2 units', '0.5 units'); nothing else"),
   calories: z.number(),
   protein_g: z.number(),
   carbs_g: z.number(),
@@ -88,6 +88,7 @@ export interface EstimateOptions extends ClientOptions {
 const SYSTEM = `You are a nutrition estimator for a personal meal log. Given a photo of a meal and/or a text description, identify each food item, estimate its portion from visual cues (plate size, utensils, packaging), and estimate calories, macronutrients, fiber, calcium and vitamin K for each item.
 
 Guidelines:
+- portion is grams ("150 g") for anything weighed, poured or served (rice, meat, drinks, salad), or a count ("2 units", "0.5 units") for countable things (eggs, slices, pieces, packaged items); put what one unit is in the name, e.g. "Shokupan (slice)". No cups, spoons or bowls.
 - Give your single best estimate for every number; never leave fields empty. Use typical restaurant or home-cooking values when unsure, and include likely hidden calories such as cooking oil, butter and sauces.
 - The meal-level totals must equal the sums over items for every nutrient.
 - For each item, food is a short generic name used to group the same food across meals (the same food always gets the same name), and category is the closest allowed category.
