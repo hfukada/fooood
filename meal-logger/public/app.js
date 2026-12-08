@@ -38,7 +38,7 @@ const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0
 const fromYmd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const mealDay = (m) => ymd(new Date(m.eaten_at));
 // today: start of the day the feed was built on; from: start of the oldest loaded day; oldest: start of the day of the user's first meal (null if none).
-const feed = { today: null, from: null, oldest: null, loading: false, done: false, gen: 0 };
+const feed = { today: null, from: null, oldest: null, loading: null, done: false, gen: 0 }; // loading: the running loadMore promise
 
 function dayLabel(d) {
   const today = startOfDay(new Date());
@@ -52,7 +52,7 @@ function dayLabel(d) {
 
 async function initFeed() {
   const gen = ++feed.gen;
-  Object.assign(feed, { today: startOfDay(new Date()), loading: false, done: false });
+  Object.assign(feed, { today: startOfDay(new Date()), loading: null, done: false });
   feed.from = addDays(feed.today, 1); // nothing loaded yet
   state.meals = [];
   $("days").innerHTML = "";
@@ -65,32 +65,42 @@ async function initFeed() {
   await loadMore();
 }
 
-/** Fetches the next CHUNK_DAYS older days; keeps going while the bottom of the feed is on screen (skips runs of empty days). */
-async function loadMore() {
-  if (feed.loading || feed.done) return;
+/**
+ * Fetches older days: CHUNK_DAYS at a time while the bottom of the feed is on screen (skips runs of empty days),
+ * or, with `until`, JUMP_DAYS at a time until that day is loaded (the calendar's jump). One run at a time:
+ * a call during a run waits for it (and then continues to `until`, if given).
+ */
+const JUMP_DAYS = 14; // small enough that a chunk stays under the API's 500-meal cap
+function loadMore(until = null) {
+  if (feed.loading) return until ? feed.loading.then(() => loadMore(until)) : feed.loading;
+  if (!feed.from || feed.done) return Promise.resolve(); // feed.from is unset until initFeed runs; the observer can fire before that
   const gen = feed.gen;
-  feed.loading = true;
   const more = $("more");
   more.disabled = true; more.textContent = "Loading…";
-  try {
-    do {
-      const to = feed.from, from = addDays(to, -CHUNK_DAYS);
-      const meals = await api(`/api/meals?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`);
-      if (gen !== feed.gen) return;
-      state.meals.push(...meals);
-      feed.from = from;
-      for (let d = addDays(to, -1); d >= from; d = addDays(d, -1)) renderDay(d);
-      feed.done = !feed.oldest || feed.from <= feed.oldest;
-    } while (!feed.done && nearBottom());
-    more.textContent = feed.done ? (feed.oldest ? "That's everything." : "") : "Load older meals";
-  } catch (e) {
-    if (gen === feed.gen) more.textContent = `${e.message} · tap to retry`;
-  } finally {
-    if (gen === feed.gen) { feed.loading = false; more.disabled = feed.done; }
-  }
+  const wanted = () => until ? feed.from > until : nearBottom();
+  const run = (async () => {
+    try {
+      do {
+        const to = feed.from, from = addDays(to, -(until ? JUMP_DAYS : CHUNK_DAYS));
+        const meals = await api(`/api/meals?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`);
+        if (gen !== feed.gen) return;
+        state.meals.push(...meals);
+        feed.from = from;
+        for (let d = addDays(to, -1); d >= from; d = addDays(d, -1)) renderDay(d);
+        feed.done = !feed.oldest || feed.from <= feed.oldest;
+      } while (!feed.done && wanted());
+      more.textContent = feed.done ? (feed.oldest ? "That's everything." : "") : "Load older meals";
+    } catch (e) {
+      if (gen === feed.gen) more.textContent = `${e.message} · tap to retry`;
+    } finally {
+      if (gen === feed.gen) { feed.loading = null; more.disabled = feed.done; }
+    }
+  })();
+  feed.loading = run;
+  return run;
 }
 const nearBottom = () => view === "feed" && $("more").getBoundingClientRect().top < innerHeight + 600;
-$("more").onclick = loadMore;
+$("more").onclick = () => loadMore();
 new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) loadMore(); }, { rootMargin: "600px" }).observe($("more"));
 
 /**
@@ -107,7 +117,7 @@ function renderDay(d) {
   if (!sec) {
     sec = Object.assign(document.createElement("section"), { className: "day" });
     sec.dataset.day = key;
-    sec.innerHTML = `<h2 class="day-head">${dayLabel(d)}</h2>`;
+    sec.innerHTML = `<h2 class="day-head"><button type="button" title="Jump to a day">${dayLabel(d)}</button></h2>`;
     // Keep sections in descending date order.
     const after = [...$("days").children].find((x) => x.dataset.day < key);
     $("days").insertBefore(sec, after ?? null);
@@ -140,6 +150,80 @@ function keepCardState(from, to) {
   to.querySelector("details.manual").open = from.querySelector("details.manual").open;
 }
 const renderAllDays = () => { for (const s of [...document.querySelectorAll("#days .day")]) renderDay(fromYmd(s.dataset.day)); };
+
+// ---------- Calendar: jump to a day ----------
+// Opened from a day's header. Dots mark days with a breakfast, lunch or dinner (by time eaten, as in Breakdowns).
+const CAL_DOTS = ["breakfast", "lunch", "dinner"];
+const cal = { month: null, selected: "", months: new Map(), seq: 0 }; // months: "YYYY-MM" -> Map(ymd -> Set(slot)), refetched each time the dialog opens
+
+async function monthSlots(first) {
+  const key = ymd(first).slice(0, 7);
+  if (!cal.months.has(key)) {
+    const next = new Date(first.getFullYear(), first.getMonth() + 1, 1);
+    const meals = await api(`/api/meals?from=${encodeURIComponent(first.toISOString())}&to=${encodeURIComponent(next.toISOString())}`);
+    const days = new Map();
+    for (const m of meals) {
+      const at = new Date(m.eaten_at), k = ymd(at);
+      if (!days.has(k)) days.set(k, new Set());
+      days.get(k).add(slotOf(at));
+    }
+    cal.months.set(key, days);
+  }
+  return cal.months.get(key);
+}
+
+function openCal(d) {
+  cal.months.clear();
+  cal.month = new Date(d.getFullYear(), d.getMonth(), 1);
+  cal.selected = ymd(d);
+  $("calDialog").showModal();
+  renderCal();
+}
+
+async function renderCal() {
+  const first = cal.month, seq = ++cal.seq, today = startOfDay(new Date());
+  $("calMonth").textContent = first.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  $("calNext").disabled = new Date(first.getFullYear(), first.getMonth() + 1, 1) > today;
+  $("calPrev").disabled = !!feed.oldest && first <= feed.oldest;
+  const grid = $("calGrid");
+  grid.setAttribute("aria-busy", "true");
+  let days;
+  try { days = await monthSlots(first); $("calStatus").textContent = ""; }
+  catch (e) { if (seq === cal.seq) { $("calStatus").textContent = e.message; grid.removeAttribute("aria-busy"); } return; }
+  if (seq !== cal.seq) return; // the user moved to another month meanwhile
+  grid.removeAttribute("aria-busy");
+  const cells = WEEKDAYS.map((w) => `<span class="cal-wd">${w.slice(0, 2)}</span>`);
+  for (let i = 0; i < wdOf(first); i++) cells.push("<span></span>");
+  for (let d = first; d.getMonth() === first.getMonth(); d = addDays(d, 1)) {
+    const k = ymd(d), slots = days.get(k);
+    const dots = CAL_DOTS.map((x) => `<i class="dot ${x}${slots?.has(x) ? "" : " off"}"></i>`).join("");
+    const cls = [k === ymd(today) && "today", k === cal.selected && "sel"].filter(Boolean).join(" ");
+    // Only days with meals (and today) can be jumped to; other days have no section in the feed.
+    const ok = d <= today && (slots || k === ymd(today));
+    cells.push(`<button type="button" class="${cls}" data-day="${k}"${ok ? "" : " disabled"}>${d.getDate()}<span class="dots">${dots}</span></button>`);
+  }
+  grid.innerHTML = cells.join("");
+}
+
+$("calPrev").onclick = () => { cal.month = new Date(cal.month.getFullYear(), cal.month.getMonth() - 1, 1); renderCal(); };
+$("calNext").onclick = () => { cal.month = new Date(cal.month.getFullYear(), cal.month.getMonth() + 1, 1); renderCal(); };
+$("calGrid").onclick = (e) => {
+  const b = e.target.closest("button[data-day]");
+  if (!b || b.disabled) return;
+  $("calDialog").close();
+  goToDay(fromYmd(b.dataset.day));
+};
+$("days").addEventListener("click", (e) => {
+  const head = e.target.closest(".day-head button");
+  if (head) openCal(fromYmd(head.closest(".day").dataset.day));
+});
+
+/** Scrolls the feed to a day, loading older days down to it first. */
+async function goToDay(d) {
+  if (view !== "feed") await showView("feed");
+  if (feed.from && d < feed.from) await loadMore(d);
+  document.querySelector(`#days .day[data-day="${ymd(d)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
 // Rebuild after midnight when the app comes back to the foreground.
 document.addEventListener("visibilitychange", () => {
@@ -408,17 +492,18 @@ function loadChartJs() {
 // Views: feed (default), trends, breakdowns, my foods and profile.
 const VIEWS = { feed: "feed", trends: "trends", breakdowns: "explore", myfoods: "myfoods", profile: "profile" }; // view name -> <main> id
 let view = "feed";
+/** Switches view; resolves when the view's data has loaded. */
 function showView(v) {
   view = v;
   for (const [name, id] of Object.entries(VIEWS)) $(id).hidden = name !== v;
   for (const b of document.querySelectorAll(".tabbar [data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
   history.replaceState(null, "", v === "feed" ? location.pathname : `#${v}`);
-  if (v === "trends") loadTrends();
-  else if (v === "breakdowns") { explore.key = ""; loadExplore(); } // refetch on entry so new meals show
-  else if (v === "myfoods") loadMyFoods();
-  else if (v === "profile") fillProfile();
-  else if (!feed.today) initFeed(); // first visit; afterwards the loaded feed is kept
-  else if (!feed.loading) loadMore();
+  if (v === "trends") return loadTrends();
+  if (v === "breakdowns") { explore.key = ""; return loadExplore(); } // refetch on entry so new meals show
+  if (v === "myfoods") return loadMyFoods();
+  if (v === "profile") return fillProfile();
+  if (!feed.today) return initFeed(); // first visit; afterwards the loaded feed is kept
+  return loadMore();
 }
 for (const b of document.querySelectorAll(".tabbar [data-view]")) b.onclick = () => showView(b.dataset.view);
 for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); loadTrends(); };
@@ -556,7 +641,9 @@ function xBounds() {
     default: return [addDays(end, -30), end];
   }
 }
-const rangeName = () => xs.range === "custom" ? `${xs.from || "…"} – ${xs.to || "today"}` : $("xRange").selectedOptions[0]?.textContent ?? "";
+const fmtYmd = (s) => s ? fromYmd(s).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
+const rangeName = () => xs.range === "custom" ? `${fmtYmd(xs.from) || "…"} – ${fmtYmd(xs.to) || "today"}`
+  : document.querySelector(`#xRangeMenu [data-range="${xs.range}"]`)?.textContent ?? "";
 
 async function loadExplore() {
   syncXControls();
@@ -767,9 +854,8 @@ $("xRows").onclick = (e) => {
 };
 
 function syncXControls() {
-  $("xRange").value = xs.range;
-  $("xCustom").hidden = xs.range !== "custom";
-  $("xFrom").value = xs.from; $("xTo").value = xs.to;
+  $("xRangeLabel").textContent = rangeName();
+  for (const b of document.querySelectorAll("#xRangeMenu [data-range]")) b.setAttribute("aria-pressed", String(b.dataset.range === xs.range));
   $("xMetric").value = xs.metric;
   for (const seg of document.querySelectorAll("#explore .seg[data-x]"))
     for (const b of seg.querySelectorAll("button")) b.setAttribute("aria-pressed", String(xs[seg.dataset.x] === b.dataset.v));
@@ -785,12 +871,31 @@ const optionLabel = (key, k) => key === "category" ? explore.data?.catLabel.get(
 
 $("xMetric").innerHTML = METRICS.map((m) => `<option value="${m.key}">${m.label}</option>`).join("");
 $("xMetric").onchange = () => { xs.metric = $("xMetric").value; saveX(); renderExplore(); };
-$("xRange").onchange = () => {
-  xs.range = $("xRange").value;
-  if (xs.range === "custom" && !xs.from) { const [a, b] = xBounds(); xs.from = ymd(a); xs.to = ymd(addDays(b, -1)); }
-  saveX(); loadExplore();
+// Range menu: presets on the left, a custom from/to on the right.
+function setRangeMenu(open) {
+  $("xRangeMenu").hidden = !open;
+  $("xRangeBtn").setAttribute("aria-expanded", String(open));
+  if (open) {
+    // Seed the custom fields with the current range so it's easy to adjust.
+    const [a, b] = xBounds(), today = ymd(new Date());
+    $("xFrom").value = ymd(a); $("xTo").value = ymd(addDays(b, -1));
+    $("xFrom").max = $("xTo").max = today;
+  }
+}
+$("xRangeBtn").onclick = () => setRangeMenu($("xRangeMenu").hidden);
+$("xRangeMenu").querySelector(".x-presets").onclick = (e) => {
+  const b = e.target.closest("button[data-range]");
+  if (!b) return;
+  xs.range = b.dataset.range; saveX(); setRangeMenu(false); loadExplore();
 };
-$("xFrom").onchange = $("xTo").onchange = () => { xs.from = $("xFrom").value; xs.to = $("xTo").value; saveX(); loadExplore(); };
+$("xCustom").onsubmit = (e) => {
+  e.preventDefault();
+  let a = $("xFrom").value, b = $("xTo").value;
+  if (a > b) [a, b] = [b, a];
+  Object.assign(xs, { range: "custom", from: a, to: b }); saveX(); setRangeMenu(false); loadExplore();
+};
+document.addEventListener("click", (e) => { if (!$("xRangeMenu").hidden && !e.target.closest(".x-range")) setRangeMenu(false); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("xRangeMenu").hidden) { setRangeMenu(false); $("xRangeBtn").focus(); } });
 for (const seg of document.querySelectorAll("#explore .seg[data-x]"))
   for (const b of seg.querySelectorAll("button")) b.onclick = () => { xs[seg.dataset.x] = b.dataset.v; saveX(); syncXControls(); renderExplore(); };
 $("xChips").onclick = (e) => { const k = e.target.dataset?.clear; if (k) { xs.filters[k] = []; saveX(); syncXControls(); renderExplore(); } };
@@ -990,9 +1095,15 @@ $("itemForm").onsubmit = async (e) => {
 
 function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
+// Boot: the spinning icon (#loader) stays up until the first view has its data.
 (async () => {
-  try { state.user = await api("/api/me"); }
-  catch (e) { $("days").innerHTML = `<p class="card status error">${escapeHtml(e.message)}</p>`; return; }
-  const v = location.hash.slice(1);
-  showView(Object.hasOwn(VIEWS, v) ? v : "feed");
+  try {
+    state.user = await api("/api/me");
+    const v = location.hash.slice(1);
+    await showView(Object.hasOwn(VIEWS, v) ? v : "feed");
+  } catch (e) { $("days").innerHTML = `<p class="card status error">${escapeHtml(e.message)}</p>`; }
+  finally {
+    $("loader").classList.add("done");
+    setTimeout(() => $("loader").remove(), 400);
+  }
 })();

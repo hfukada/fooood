@@ -4,11 +4,16 @@
   --accent: #0a8f91; --accent-ink: #fff; --accent-soft: #e3f6f5; --danger: #b91c1c;
   /* Nutrient colors: validated categorical order (calories, protein, carbs, fat, fiber, calcium, vitamin K). */
   --k: #257de0; --p: #f47230; --c: #00b894; --f: #f2a600; --fi: #ee7fac; --ca: #008a17; --vk: #6a4ce2;
-  --tabbar-h: 60px;
+  --tabbar-h: 44px;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light;
 }
 * { box-sizing: border-box; }
+/* Page-load spinner: the app icon, spinning, over everything until the first data arrives. */
+#loader { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: var(--bg); transition: opacity .35s; }
+#loader img { width: 96px; height: 96px; border-radius: 22px; animation: spin 1s linear infinite; }
+#loader.done { opacity: 0; pointer-events: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
 body { margin: 0; background: var(--bg); color: var(--text); padding-top: env(safe-area-inset-top); }
 main { max-width: 560px; margin: 0 auto; padding: 8px 12px calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom)); }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 1px 2px rgb(10 143 145 / .06); padding: 14px; margin: 10px 0; }
@@ -82,7 +87,37 @@ dialog .photo-pick { font-size: 1rem; }
 .empty-day { text-align: center; color: var(--muted); padding: 20px; }
 
 /* Feed */
-.day-head { margin: 22px 4px 0; font-size: .95rem; font-weight: 600; color: var(--accent); }
+/* Day header: a centered chiclet, sticky within its day's section, so it stays pinned
+   at the top until the last of that day's meals scrolls away (the next day's header then takes over). */
+.day-head { position: sticky; top: calc(8px + env(safe-area-inset-top)); z-index: 3; margin: 22px 0 0; text-align: center;
+            font-size: .9rem; font-weight: 600; pointer-events: none; }
+.day-head button { pointer-events: auto; padding: 5px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card);
+                   color: var(--accent); font-weight: 600; box-shadow: 0 1px 3px rgb(10 143 145 / .12); }
+.day-head button::after { content: " ▾"; font-size: .75em; color: var(--muted); }
+.day { scroll-margin-top: env(safe-area-inset-top); }
+/* No gap above the first day: the chiclet sits right at the top of the page on load. */
+#feed { padding-top: 6px; }
+.day:first-child .day-head { margin-top: 0; }
+.day-head + .summary { margin-top: 8px; }
+
+/* Calendar */
+#calDialog { width: min(94vw, 360px); }
+.cal-head { display: flex; align-items: center; justify-content: space-between; }
+.cal-head button { border: 0; background: none; font-size: 1.4rem; padding: 4px 12px; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+.cal-grid[aria-busy] { opacity: .5; }
+.cal-wd { font-size: .75rem; color: var(--muted); padding: 4px 0; }
+.cal-grid button { display: grid; justify-items: center; gap: 3px; padding: 6px 0 5px; border: 1px solid transparent; border-radius: 10px;
+                   background: none; font-size: .9rem; }
+.cal-grid button:disabled { color: var(--muted); opacity: .45; cursor: default; }
+.cal-grid button.today { font-weight: 700; color: var(--accent); }
+.cal-grid button.sel { border-color: var(--accent); background: var(--accent-soft); }
+.dots { display: flex; gap: 2px; height: 5px; }
+.dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; }
+.dot.off { visibility: hidden; }
+.dot.breakfast { background: var(--f); } .dot.lunch { background: var(--c); } .dot.dinner { background: var(--vk); }
+.cal-legend { display: flex; justify-content: center; align-items: center; gap: 4px 6px; flex-wrap: wrap; margin: 8px 0 0; font-size: .8rem; color: var(--muted); }
+.cal-legend .dot { width: 7px; height: 7px; margin-left: 6px; }
 .more { display: block; margin: 16px auto; padding: 10px; background: none; border: 0; color: var(--muted); font-size: .9rem; }
 .more:disabled { cursor: default; }
 
@@ -92,15 +127,18 @@ dialog form { display: grid; gap: 10px; }
 dialog h2 { margin: 0 0 4px; font-size: 1.1rem; }
 dialog button { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: inherit; }
 
-/* Bottom tab bar: pinned to the bottom of the viewport */
+/* Bottom tab bar: pinned to the bottom of the viewport.
+   Tabs size to their labels (then share the spare room) so the longest, "Breakdown", isn't cut off on narrow phones. */
 .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 2px;
-          min-height: var(--tabbar-h); padding: 6px max(8px, calc((100vw - 560px) / 2)) calc(6px + env(safe-area-inset-bottom));
+          min-height: var(--tabbar-h); padding: 4px max(6px, calc((100vw - 560px) / 2)) calc(4px + env(safe-area-inset-bottom));
           background: var(--card); border-top: 1px solid var(--line); box-shadow: 0 -2px 8px rgb(10 143 145 / .08); }
-.tabbar button { flex: 1; min-width: 0; padding: 8px 2px; border: 0; border-radius: 10px; background: none; color: var(--muted);
-                 font-size: .78rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tabbar button { flex: 1 1 auto; min-width: 0; padding: 7px 4px; border: 0; border-radius: 8px; background: none; color: var(--muted);
+                 font-size: .75rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tabbar button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); font-weight: 700; }
-.tabbar .add { flex: 0 0 44px; height: 44px; padding: 0; border-radius: 50%; background: var(--accent); color: var(--accent-ink);
-               font-size: 1.6rem; font-weight: 400; line-height: 1; }
+/* Squircle: corner-shape where supported (Chromium), a plain rounded square elsewhere. */
+.tabbar .add { flex: 0 0 30px; height: 30px; margin-right: 2px; padding: 0; border-radius: 9px; corner-shape: squircle;
+               background: var(--accent); color: var(--accent-ink); font-size: 1.25rem; font-weight: 500; line-height: 1; }
+@supports (corner-shape: squircle) { .tabbar .add { border-radius: 40%; } }
 .ranges button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
 /* Trends */
@@ -143,10 +181,27 @@ select { font: inherit; width: 100%; padding: 10px; border: 1px solid var(--line
 
 /* Explore */
 .x-bar { display: flex; gap: 8px; margin-top: 8px; }
-.x-bar select { flex: 1; color: var(--text); }
 .x-bar button { white-space: nowrap; }
-.x-custom { display: flex; gap: 8px; margin-top: 8px; }
-.x-custom label { flex: 1; font-size: .85rem; color: var(--muted); display: grid; gap: 4px; }
+.x-range { position: relative; flex: 1; min-width: 0; }
+/* Range button looks like the other selects; the menu is a dialog-styled popover with filter-tab-styled presets. */
+#xRangeBtn { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 6px; text-align: left;
+             padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); }
+#xRangeBtn[aria-expanded="true"] { border-color: var(--accent); }
+#xRangeBtn > span[aria-hidden] { color: var(--muted); }
+#xRangeLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.x-range-menu { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; margin: 0; padding: 10px;
+                width: min(440px, calc(100vw - 24px)); display: grid; grid-template-columns: 130px 1fr; gap: 10px;
+                box-shadow: 0 8px 24px rgb(15 42 44 / .14); }
+.x-range-menu[hidden] { display: none; }
+.x-presets { display: grid; align-content: start; gap: 4px; padding-right: 10px; border-right: 1px solid var(--line); }
+.x-presets button { text-align: left; border: 0; padding: 8px 10px; background: none; border-radius: 8px; font-size: .9rem; color: var(--text); white-space: nowrap; }
+.x-presets button:hover { background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+.x-presets button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, var(--card)); font-weight: 600; }
+.x-custom { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.x-custom b { font-size: .9rem; padding: 8px 0 0; }
+.x-custom label { font-size: .85rem; color: var(--muted); display: grid; gap: 4px; }
+.x-custom input { min-width: 0; }
+.x-custom button { justify-self: end; }
 .x-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .x-chips:empty { display: none; }
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 4px 4px 10px; border-radius: 999px; font-size: .85rem;

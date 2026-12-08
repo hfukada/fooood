@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <div id="loader" role="status" aria-label="Loading"><img src="/icon-192.png" alt="" /></div>
 
   <main id="feed">
 
@@ -35,22 +36,28 @@
 
   <main id="explore" hidden>
     <div class="x-bar">
-      <select id="xRange" aria-label="Date range">
-        <option value="7d">Last 7 days</option>
-        <option value="30d">Last 30 days</option>
-        <option value="90d">Last 90 days</option>
-        <option value="month">This month</option>
-        <option value="lastmonth">Last month</option>
-        <option value="ytd">Year to date</option>
-        <option value="12m">Last 12 months</option>
-        <option value="all">All time</option>
-        <option value="custom">Custom…</option>
-      </select>
+      <div class="x-range">
+        <button id="xRangeBtn" type="button" aria-haspopup="true" aria-expanded="false"><span id="xRangeLabel">Last 30 days</span> <span aria-hidden="true">▾</span></button>
+        <div id="xRangeMenu" class="x-range-menu card" hidden>
+          <div class="x-presets" role="group" aria-label="Preset ranges">
+            <button type="button" data-range="7d">Last 7 days</button>
+            <button type="button" data-range="30d">Last 30 days</button>
+            <button type="button" data-range="90d">Last 90 days</button>
+            <button type="button" data-range="month">This month</button>
+            <button type="button" data-range="lastmonth">Last month</button>
+            <button type="button" data-range="ytd">Year to date</button>
+            <button type="button" data-range="12m">Last 12 months</button>
+            <button type="button" data-range="all">All time</button>
+          </div>
+          <form id="xCustom" class="x-custom">
+            <b>Custom</b>
+            <label>From <input id="xFrom" type="date" required /></label>
+            <label>To <input id="xTo" type="date" required /></label>
+            <button type="submit" class="small primary">Apply</button>
+          </form>
+        </div>
+      </div>
       <button id="xFiltersBtn" class="small" type="button">Filters</button>
-    </div>
-    <div id="xCustom" class="x-custom" hidden>
-      <label>From <input id="xFrom" type="date" /></label>
-      <label>To <input id="xTo" type="date" /></label>
     </div>
     <div id="xChips" class="x-chips"></div>
 
@@ -144,7 +151,7 @@
     <form id="logForm">
       <h2>Add meal</h2>
       <label class="photo-pick" id="photoPick">
-        <input id="photoInput" type="file" accept="image/*" capture="environment" hidden />
+        <input id="photoInput" type="file" accept="image/*" hidden />
         <img id="photoPreview" alt="" hidden />
         <span id="photoHint">📷 Take or choose a photo</span>
       </label>
@@ -158,6 +165,20 @@
         <button id="logBtn" class="primary" type="submit">Log meal</button>
       </div>
       <p id="logStatus" class="status" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="calDialog">
+    <form method="dialog" class="cal">
+      <div class="cal-head">
+        <button type="button" id="calPrev" aria-label="Previous month">‹</button>
+        <b id="calMonth"></b>
+        <button type="button" id="calNext" aria-label="Next month">›</button>
+      </div>
+      <div id="calGrid" class="cal-grid"></div>
+      <p class="cal-legend"><i class="dot breakfast"></i>Breakfast <i class="dot lunch"></i>Lunch <i class="dot dinner"></i>Dinner</p>
+      <p id="calStatus" class="status" role="status"></p>
+      <div class="row"><button value="close">Close</button></div>
     </form>
   </dialog>
 
