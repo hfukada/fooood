@@ -3,42 +3,17 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f766e" />
+  <meta name="theme-color" content="#f4f2ed" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <title>Meal Log</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <header class="top">
-    <button id="dayLabel" class="day" title="Back to top">Today</button>
-    <button id="openGoals" class="icon gear" aria-label="Settings">⚙</button>
-    <nav class="views" aria-label="View">
-      <button class="small" data-view="feed" aria-pressed="true">Meals</button>
-      <button class="small" data-view="trends" aria-pressed="false">Trends</button>
-      <button class="small" data-view="breakdowns" aria-pressed="false">Breakdowns</button>
-      <button class="small" data-view="myfoods" aria-pressed="false">My foods</button>
-    </nav>
-  </header>
 
   <main id="feed">
-    <section class="card log">
-      <form id="logForm">
-        <label class="photo-pick" id="photoPick">
-          <input id="photoInput" type="file" accept="image/*" capture="environment" hidden />
-          <img id="photoPreview" alt="" hidden />
-          <span id="photoHint">📷 Take or choose a photo</span>
-        </label>
-        <textarea id="noteInput" rows="2" placeholder="Optional note: &quot;half portion&quot;, &quot;oat milk latte&quot;, &quot;no dressing&quot;…"></textarea>
-        <details class="when">
-          <summary>Eaten at a different time?</summary>
-          <input id="eatenAt" type="datetime-local" />
-        </details>
-        <button id="logBtn" class="primary" type="submit">Log meal</button>
-        <p id="logStatus" class="status" role="status"></p>
-      </form>
-    </section>
 
     <div id="days"></div>
     <button id="more" class="more" type="button">Load older meals</button>
@@ -127,6 +102,65 @@
     </section>
   </main>
 
+  <main id="profile" hidden>
+    <form id="goalsForm" class="profile-page">
+      <section class="card">
+        <h2>You</h2>
+        <div class="profile">
+          <label>Weight (kg) <input name="weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" /></label>
+          <label>Height (cm) <input name="height_cm" type="number" inputmode="decimal" step="0.5" min="100" max="250" /></label>
+          <label>Age <input name="age" type="number" inputmode="numeric" min="13" max="110" /></label>
+          <label>Sex
+            <select name="sex"><option value=""></option><option value="male">Male</option><option value="female">Female</option></select>
+          </label>
+          <label>Training (h/week) <input name="training_hours_week" type="number" inputmode="decimal" step="0.5" min="0" max="60" placeholder="optional" /></label>
+          <label>Target weight (kg) <input name="target_weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" placeholder="optional" /></label>
+        </div>
+      </section>
+      <section class="card">
+        <div class="goals-head">
+          <h2>Daily ranges</h2>
+          <button type="button" id="calcGoals" class="small">Calculate ranges</button>
+        </div>
+        <p id="calcStatus" class="status" role="status"></p>
+        <table class="goal-table">
+          <thead><tr><th>Nutrient</th><th>Low</th><th>High</th></tr></thead>
+          <tbody id="goalRows"></tbody>
+        </table>
+      </section>
+      <div class="row">
+        <button type="button" id="goalsReset" class="small">Discard changes</button>
+        <button class="primary">Save</button>
+      </div>
+      <p id="goalsStatus" class="status" role="status"></p>
+      <section class="card account">
+        <span id="whoami" class="muted"></span>
+        <a href="/auth/logout">Sign out</a>
+      </section>
+    </form>
+  </main>
+
+  <dialog id="logDialog" class="log">
+    <form id="logForm">
+      <h2>Add meal</h2>
+      <label class="photo-pick" id="photoPick">
+        <input id="photoInput" type="file" accept="image/*" capture="environment" hidden />
+        <img id="photoPreview" alt="" hidden />
+        <span id="photoHint">📷 Take or choose a photo</span>
+      </label>
+      <textarea id="noteInput" rows="2" placeholder="Optional note: &quot;half portion&quot;, &quot;oat milk latte&quot;, &quot;no dressing&quot;…"></textarea>
+      <details class="when">
+        <summary>Eaten at a different time?</summary>
+        <input id="eatenAt" type="datetime-local" />
+      </details>
+      <div class="row">
+        <button type="button" id="logCancel">Cancel</button>
+        <button id="logBtn" class="primary" type="submit">Log meal</button>
+      </div>
+      <p id="logStatus" class="status" role="status"></p>
+    </form>
+  </dialog>
+
   <dialog id="mfDialog">
     <form method="dialog" id="mfForm">
       <h2 id="mfTitle">Add food</h2>
@@ -205,34 +239,6 @@
     </form>
   </dialog>
 
-  <dialog id="goalsDialog">
-    <form method="dialog" id="goalsForm">
-      <h2>Settings</h2>
-      <fieldset class="profile">
-        <legend>You</legend>
-        <label>Weight (kg) <input name="weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" /></label>
-        <label>Height (cm) <input name="height_cm" type="number" inputmode="decimal" step="0.5" min="100" max="250" /></label>
-        <label>Age <input name="age" type="number" inputmode="numeric" min="13" max="110" /></label>
-        <label>Sex
-          <select name="sex"><option value=""></option><option value="male">Male</option><option value="female">Female</option></select>
-        </label>
-        <label>Training (h/week) <input name="training_hours_week" type="number" inputmode="decimal" step="0.5" min="0" max="60" placeholder="optional" /></label>
-        <label>Target weight (kg) <input name="target_weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" placeholder="optional" /></label>
-      </fieldset>
-      <button type="button" id="calcGoals" class="small">Calculate ranges</button>
-      <p id="calcStatus" class="status" role="status"></p>
-      <table class="goal-table">
-        <thead><tr><th>Daily range</th><th>Low</th><th>High</th></tr></thead>
-        <tbody id="goalRows"></tbody>
-      </table>
-      <p class="muted"><span id="whoami"></span> <a href="/auth/logout">Sign out</a></p>
-      <div class="row">
-        <button value="cancel" formnovalidate>Cancel</button>
-        <button value="save" class="primary">Save</button>
-      </div>
-    </form>
-  </dialog>
-
   <template id="mealTpl">
     <article class="card meal">
       <button class="meal-head" type="button">
@@ -244,6 +250,11 @@
       </button>
       <div class="meal-body" hidden>
         <p class="meal-note muted"></p>
+        <form class="retime">
+          <span class="muted">Eaten</span>
+          <input name="date" type="date" required />
+          <select name="slot" aria-label="Time"></select>
+        </form>
         <table class="items"><thead><tr><th>Item</th><th>kcal</th><th>P</th><th>C</th><th>F</th></tr></thead><tbody></tbody></table>
         <form class="revise">
           <input name="correction" placeholder="Tell Claude what to fix, e.g. &quot;it was 2 eggs, not 3&quot;" />
@@ -270,6 +281,15 @@
       </div>
     </article>
   </template>
+
+  <nav class="tabbar" aria-label="View">
+    <button id="addMeal" class="add" type="button" aria-label="Add meal">+</button>
+    <button data-view="feed" aria-pressed="true">Meals</button>
+    <button data-view="trends" aria-pressed="false">Trends</button>
+    <button data-view="breakdowns" aria-pressed="false">Breakdown</button>
+    <button data-view="myfoods" aria-pressed="false">My foods</button>
+    <button data-view="profile" aria-pressed="false">Profile</button>
+  </nav>
 
   <script src="/app.js" type="module"></script>
 </body>

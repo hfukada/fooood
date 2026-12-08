@@ -38,7 +38,7 @@ const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0
 const fromYmd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const mealDay = (m) => ymd(new Date(m.eaten_at));
 // today: start of the day the feed was built on; from: start of the oldest loaded day; oldest: start of the day of the user's first meal (null if none).
-const feed = { today: null, from: null, oldest: null, loading: false, done: false, gen: 0, label: "" };
+const feed = { today: null, from: null, oldest: null, loading: false, done: false, gen: 0 };
 
 function dayLabel(d) {
   const today = startOfDay(new Date());
@@ -62,7 +62,6 @@ async function initFeed() {
   if (gen !== feed.gen) return;
   feed.oldest = first[0] ? startOfDay(new Date(first[0].eaten_at)) : null;
   renderDay(feed.today);
-  syncHeader();
   await loadMore();
 }
 
@@ -142,22 +141,6 @@ function keepCardState(from, to) {
 }
 const renderAllDays = () => { for (const s of [...document.querySelectorAll("#days .day")]) renderDay(fromYmd(s.dataset.day)); };
 
-// The header names the day whose section is under it.
-function syncHeader() {
-  if (view !== "feed") return;
-  const line = document.querySelector(".top").getBoundingClientRect().bottom + 1;
-  let cur = null;
-  for (const s of document.querySelectorAll("#days .day")) { if (s.getBoundingClientRect().top <= line) cur = s; else break; }
-  const label = cur ? dayLabel(fromYmd(cur.dataset.day)) : "Today";
-  if (label !== feed.label) $("dayLabel").textContent = feed.label = label;
-}
-let syncQueued = false;
-addEventListener("scroll", () => {
-  if (syncQueued) return;
-  syncQueued = true;
-  requestAnimationFrame(() => { syncQueued = false; syncHeader(); });
-}, { passive: true });
-$("dayLabel").onclick = () => { if (view === "feed") scrollTo({ top: 0, behavior: "smooth" }); else showView("feed"); };
 // Rebuild after midnight when the app comes back to the foreground.
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && view === "feed" && feed.today && +startOfDay(new Date()) !== +feed.today) initFeed();
@@ -192,7 +175,7 @@ function summaryCard(meals, open) {
       <span class="muted count">${meals.length} meal${meals.length === 1 ? "" : "s"}</span></summary>
     <div class="bars">${METRICS.map(bar).join("")}</div>
     ${missingMicros || !anyGoals ? `<p class="muted" style="margin:8px 0 0;font-size:.85rem">${missingMicros ? `calcium/vitamin K missing for ${missingMicros}` : ""}${missingMicros && !anyGoals ? " · " : ""}${anyGoals ? "" : '<a href="#" class="set-goals">set goals</a>'}</p>` : ""}`;
-  const sg = el.querySelector(".set-goals"); if (sg) sg.onclick = (e) => { e.preventDefault(); openGoals(); };
+  const sg = el.querySelector(".set-goals"); if (sg) sg.onclick = (e) => { e.preventDefault(); showView("profile"); };
   return el;
 }
 
@@ -240,6 +223,29 @@ function mealCard(m) {
     } catch (err) { setStatus(err.message, true); btn.disabled = false; }
   };
 
+  // Move the meal in time: date plus a half-hour slot. Saves on change.
+  const retime = el.querySelector(".retime");
+  const at = new Date(m.eaten_at);
+  const slotOf = (d) => d.getHours() * 2 + (d.getMinutes() >= 30 ? 1 : 0);
+  for (let i = 0; i < 48; i++) {
+    const label = new Date(2000, 0, 1, i >> 1, (i & 1) * 30).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    retime.slot.add(new Option(label, String(i)));
+  }
+  retime.date.value = ymd(at);
+  retime.slot.value = String(slotOf(at));
+  retime.onchange = async () => {
+    if (!retime.date.value) return;
+    const when = fromYmd(retime.date.value);
+    const slot = Number(retime.slot.value);
+    // Keep the exact minutes when only the date changed.
+    if (slot === slotOf(at)) when.setHours(at.getHours(), at.getMinutes(), at.getSeconds());
+    else when.setHours(slot >> 1, (slot & 1) * 30);
+    if (when.getTime() === at.getTime()) return;
+    retime.date.disabled = retime.slot.disabled = true;
+    try { await moveMeal(m, when); }
+    catch (err) { setStatus(err.message, true); retime.date.disabled = retime.slot.disabled = false; }
+  };
+
   const edit = el.querySelector(".edit");
   for (const k of ["title", ...NUMERIC]) edit[k].value = m[k] ?? "";
   edit.onsubmit = async (e) => {
@@ -258,6 +264,14 @@ function mealCard(m) {
   el.dataset.id = m.id;
   el.meal = m; // renderDay keeps the card while this is still the meal in state.meals
   return el;
+}
+
+/** Saves a new eaten_at; the card moves to its new day if that day is loaded, else drops out of the feed. */
+async function moveMeal(m, when) {
+  const updated = await api(`/api/meals/${m.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ eaten_at: when.toISOString() }) });
+  if (feed.from && new Date(updated.eaten_at) >= feed.from) { replaceMeal(updated, true, "Time updated."); return; }
+  state.meals = state.meals.filter((x) => x.id !== m.id);
+  renderDay(fromYmd(mealDay(m)));
 }
 
 /** Puts an updated meal in place: only its card and its day's summary are redrawn (renderDay). */
@@ -307,16 +321,23 @@ $("logForm").onsubmit = async (e) => {
   try {
     const meal = await api("/api/meals", { method: "POST", body: fd });
     resetForm();
-    setLog(`Logged ${meal.title}: ${r(meal.calories)} kcal.${meal.notes ? " " + meal.notes : ""}`);
+    $("logDialog").close();
+    if (view !== "feed") showView("feed");
     // Show it now if its day is already loaded; older days pick it up when scrolled to.
     if (feed.from && new Date(meal.eaten_at) >= feed.from) {
       state.meals.push({ ...meal, notes: undefined });
       renderDay(startOfDay(new Date(meal.eaten_at)));
+      // Point at the new card; Claude's notes (if any) show in its status line.
+      const card = document.querySelector(`.meal[data-id="${meal.id}"]`);
+      if (card && meal.notes) { card.querySelector(".meal-body").hidden = false; card.querySelector(".meal-status").textContent = meal.notes; }
+      card?.scrollIntoView({ block: "center", behavior: "smooth" });
     }
   } catch (err) { setLog(err.message, true); }
   finally { $("logBtn").disabled = false; }
 };
 function setLog(msg, err = false) { $("logStatus").textContent = msg; $("logStatus").classList.toggle("error", err); }
+$("addMeal").onclick = () => { setLog(""); $("logDialog").showModal(); };
+$("logCancel").onclick = () => $("logDialog").close();
 function resetForm() {
   state.photo = null; $("photoInput").value = ""; $("noteInput").value = ""; $("eatenAt").value = "";
   $("photoPreview").hidden = true; $("photoHint").hidden = false;
@@ -337,15 +358,17 @@ function setGoalInputs(goals, basis = {}) {
 const profileFromForm = () => Object.fromEntries(PROFILE.map((k) => [k, $("goalsForm")[k].value]));
 const setCalc = (msg, err = false) => { $("calcStatus").textContent = msg; $("calcStatus").classList.toggle("error", err); };
 
-function openGoals() {
+/** Fills the Profile page from the saved user; unsaved edits are dropped. */
+function fillProfile() {
   const f = $("goalsForm"), u = state.user || {};
   for (const k of PROFILE) f[k].value = u.profile?.[k] ?? "";
   setGoalInputs(u.goals ?? {});
   setCalc("Fill in weight, height, age and sex, then Calculate. You can change any number before saving.");
+  setGoalsStatus("");
   $("whoami").textContent = u.email ? `Signed in as ${u.email}` : "";
-  $("goalsDialog").showModal();
 }
-$("openGoals").onclick = openGoals;
+const setGoalsStatus = (msg, err = false) => { $("goalsStatus").textContent = msg; $("goalsStatus").classList.toggle("error", err); };
+$("goalsReset").onclick = fillProfile;
 $("calcGoals").onclick = async () => {
   try {
     const s = await jsonPost("/api/goals/suggest", profileFromForm());
@@ -353,13 +376,16 @@ $("calcGoals").onclick = async () => {
     setCalc(`Maintenance is about ${s.maintenance_kcal} kcal/day. Adjust any number, then Save.`);
   } catch (e) { setCalc(e.message, true); }
 };
-$("goalsDialog").addEventListener("close", async () => {
-  if ($("goalsDialog").returnValue !== "save") return;
+$("goalsForm").onsubmit = async (e) => {
+  e.preventDefault();
   const f = $("goalsForm");
   const goals = Object.fromEntries(METRICS.map((m) => [m.key, { min: f[`${m.key}_min`].value, max: f[`${m.key}_max`].value }]));
-  try { state.user = await jsonPost("/api/me/settings", { profile: profileFromForm(), goals }, "PUT"); renderAllDays(); renderTrends(); }
-  catch (e) { alert(`Settings not saved: ${e.message}`); }
-});
+  try {
+    state.user = await jsonPost("/api/me/settings", { profile: profileFromForm(), goals }, "PUT");
+    renderAllDays(); renderTrends();
+    setGoalsStatus("Saved.");
+  } catch (err) { setGoalsStatus(`Not saved: ${err.message}`, true); }
+};
 
 // ---------- Trends ----------
 const CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js";
@@ -379,26 +405,26 @@ function loadChartJs() {
   });
 }
 
-// Views: feed (default), trends, breakdowns and my foods.
-const VIEWS = { feed: "feed", trends: "trends", breakdowns: "explore", myfoods: "myfoods" }; // view name -> <main> id
+// Views: feed (default), trends, breakdowns, my foods and profile.
+const VIEWS = { feed: "feed", trends: "trends", breakdowns: "explore", myfoods: "myfoods", profile: "profile" }; // view name -> <main> id
 let view = "feed";
 function showView(v) {
   view = v;
   for (const [name, id] of Object.entries(VIEWS)) $(id).hidden = name !== v;
-  for (const b of document.querySelectorAll(".views button")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
+  for (const b of document.querySelectorAll(".tabbar [data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
   history.replaceState(null, "", v === "feed" ? location.pathname : `#${v}`);
   if (v === "trends") loadTrends();
   else if (v === "breakdowns") { explore.key = ""; loadExplore(); } // refetch on entry so new meals show
   else if (v === "myfoods") loadMyFoods();
+  else if (v === "profile") fillProfile();
   else if (!feed.today) initFeed(); // first visit; afterwards the loaded feed is kept
-  else { feed.label = ""; syncHeader(); if (!feed.loading) loadMore(); }
+  else if (!feed.loading) loadMore();
 }
-for (const b of document.querySelectorAll(".views button")) b.onclick = () => showView(b.dataset.view);
+for (const b of document.querySelectorAll(".tabbar [data-view]")) b.onclick = () => showView(b.dataset.view);
 for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); loadTrends(); };
 const markRange = () => { for (const b of document.querySelectorAll(".ranges button")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === trends.days)); };
 
 async function loadTrends() {
-  $("dayLabel").textContent = `Last ${trends.days} days`;
   markRange();
   const end = addDays(startOfDay(new Date()), 1);
   // 6 extra days so the 7-day average is complete from the first day shown.
@@ -534,7 +560,6 @@ const rangeName = () => xs.range === "custom" ? `${xs.from || "…"} – ${xs.to
 
 async function loadExplore() {
   syncXControls();
-  $("dayLabel").textContent = rangeName();
   const [from, to] = xBounds();
   const key = `${from.toISOString()}|${to.toISOString()}`;
   if (explore.key !== key) {
