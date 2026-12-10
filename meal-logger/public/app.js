@@ -449,6 +449,7 @@ function fillProfile() {
   setGoalInputs(u.goals ?? {});
   setCalc("Fill in weight, height, age and sex, then Calculate. You can change any number before saving.");
   setGoalsStatus("");
+  renderProjection();
   $("whoami").textContent = u.email ? `Signed in as ${u.email}` : "";
 }
 const setGoalsStatus = (msg, err = false) => { $("goalsStatus").textContent = msg; $("goalsStatus").classList.toggle("error", err); };
@@ -466,10 +467,82 @@ $("goalsForm").onsubmit = async (e) => {
   const goals = Object.fromEntries(METRICS.map((m) => [m.key, { min: f[`${m.key}_min`].value, max: f[`${m.key}_max`].value }]));
   try {
     state.user = await jsonPost("/api/me/settings", { profile: profileFromForm(), goals }, "PUT");
-    renderAllDays(); renderTrends();
+    renderAllDays(); renderTrends(); renderProjection();
     setGoalsStatus("Saved.");
   } catch (err) { setGoalsStatus(`Not saved: ${err.message}`, true); }
 };
+
+// ---------- Target weight projection (Profile page) ----------
+// Day-by-day energy balance: weight changes by (intake − maintenance) / 7700 kg, and maintenance is
+// recalculated from the new weight each day, so the curve flattens as it nears the target.
+const KCAL_PER_KG = 7700, PROJ_MAX_DAYS = 3 * 365;
+let projChart = null;
+/** Maintenance kcal/day; mirrors suggestGoals in src/goals.ts (Mifflin-St Jeor × 1.4 + training). */
+function maintenanceAt(w, p) {
+  const resting = 10 * w + 6.25 * p.height_cm - 5 * p.age + (p.sex === "male" ? 5 : -161);
+  return resting * 1.4 + (9 * w * (p.training_hours_week ?? 0)) / 7;
+}
+/** Daily weights from today at a fixed intake; stops at the target, or levels off, within PROJ_MAX_DAYS. */
+function simulateWeight(p, intake) {
+  const target = p.target_weight_kg, dir = Math.sign(target - p.weight_kg);
+  const pts = [p.weight_kg];
+  let w = p.weight_kg, reached = null;
+  for (let d = 1; d <= PROJ_MAX_DAYS; d++) {
+    const step = (intake - maintenanceAt(w, p)) / KCAL_PER_KG;
+    if (Math.sign(step) !== dir || Math.abs(step) < 1e-4) break; // intake has met maintenance: no further progress
+    w += step;
+    if ((target - w) * dir <= 0) { pts.push(target); reached = d; break; }
+    pts.push(w);
+  }
+  return { pts, reached };
+}
+function renderProjection() {
+  const p = state.user?.profile ?? {}, cal = state.user?.goals?.calories ?? {};
+  const card = $("projCard");
+  card.hidden = p.target_weight_kg == null || p.weight_kg == null || Math.abs(p.target_weight_kg - p.weight_kg) < 0.1;
+  projChart?.destroy(); projChart = null;
+  if (card.hidden) return;
+  const missing = [p.height_cm == null && "height", p.age == null && "age", !p.sex && "sex", (cal.min == null || cal.max == null) && "a calorie range (low and high)"].filter(Boolean);
+  $("projBox").hidden = missing.length > 0;
+  if (missing.length) { $("projStat").textContent = `Save ${missing.join(", ")} to see the projection.`; return; }
+
+  const lose = p.target_weight_kg < p.weight_kg, span = cal.max - cal.min;
+  const fastKcal = lose ? cal.min : cal.max, slowKcal = lose ? cal.min + 0.25 * span : cal.max - 0.25 * span;
+  const fast = simulateWeight(p, fastKcal), slow = simulateWeight(p, slowKcal);
+  const days = Math.max(fast.pts.length, slow.pts.length, 2) - 1;
+  for (const s of [fast, slow]) while (s.pts.length <= days) s.pts.push(s.pts.at(-1)); // hold the end weight flat to the chart's edge
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const dateAt = (d) => new Date(today.getTime() + d * 864e5).toLocaleDateString(undefined, { month: "short", day: "numeric", year: d > 300 ? "numeric" : undefined });
+  const eta = (s, kcal) => `${r(kcal)} kcal/day: ${s.reached ? `~${dateAt(s.reached)} (${s.reached} days)` : "doesn't reach the target"}`;
+  $("projStat").textContent = `Fastest at ${eta(fast, fastKcal)} · Slowest at ${eta(slow, slowKcal)}`;
+
+  loadChartJs().then(() => {
+    if (state.user?.profile !== p) return; // profile changed while the library loaded
+    const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim();
+    const xy = (pts) => pts.map((y, x) => ({ x, y }));
+    const line = (label, pts, color, extra = {}) => ({ label, data: xy(pts), borderColor: color, borderWidth: 2, pointRadius: 0, pointHitRadius: 8, ...extra });
+    projChart = new Chart($("projCanvas"), {
+      type: "line",
+      data: { datasets: [
+        line("Fastest", fast.pts, v("--accent")),
+        line("Slowest", slow.pts, v("--k"), { fill: 0, backgroundColor: withAlpha(v("--accent"), 0.12) }),
+        line("Target", [p.target_weight_kg, p.target_weight_kg], v("--muted"), { data: [{ x: 0, y: p.target_weight_kg }, { x: days, y: p.target_weight_kg }], borderWidth: 1.5, borderDash: [4, 4], pointHitRadius: 0 }),
+      ] },
+      options: {
+        responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
+        interaction: { mode: "nearest", axis: "x", intersect: false },
+        plugins: {
+          legend: { position: "top", align: "end", labels: { boxWidth: 10, boxHeight: 10, color: v("--muted"), font: { size: 11 } } },
+          tooltip: { filter: (i) => i.dataset.label !== "Target", callbacks: { title: (items) => dateAt(items[0].parsed.x), label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(1)} kg` } },
+        },
+        scales: {
+          x: { type: "linear", min: 0, max: days, grid: { display: false }, ticks: { color: v("--muted"), maxTicksLimit: 6, maxRotation: 0, callback: (d) => dateAt(d) } },
+          y: { grid: { color: v("--line") }, border: { display: false }, ticks: { color: v("--muted"), maxTicksLimit: 5, callback: (y) => `${y} kg` } },
+        },
+      },
+    });
+  }).catch((e) => { $("projStat").textContent = e.message; });
+}
 
 // ---------- Trends ----------
 const CHART_JS = "https://cdn.jsdelivr.net/npm/chart.js@4.6.2/dist/chart.umd.min.js";
@@ -661,7 +734,7 @@ function renderTrends() {
     <tbody>${[...shown].reverse().map((x) => `<tr><td>${x.day}</td>${METRICS.map((m) => `<td>${cell(x, m.key)}</td>`).join("")}</tr>`).join("")}</tbody>`;
 }
 // Chart colors come from CSS variables, so redraw when the system theme flips.
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { renderTrends(); if (view === "breakdowns") renderExplore(); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { renderTrends(); if (view === "breakdowns") renderExplore(); if (view === "profile") renderProjection(); });
 
 const fmt = (n) => (n == null ? "–" : r(n).toLocaleString());
 

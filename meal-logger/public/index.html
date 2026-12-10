@@ -124,6 +124,29 @@
           <label>Target weight (kg) <input name="target_weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" placeholder="optional" /></label>
         </div>
       </section>
+      <section id="projCard" class="card chart-card" hidden>
+        <h3>Path to target weight</h3>
+        <p id="projStat" class="stat"></p>
+        <div id="projBox" class="chart-box"><canvas id="projCanvas" role="img" aria-label="Projected weight over time at the fastest and slowest ends of your calorie range"></canvas></div>
+        <details class="proj-notes">
+          <summary>How this is worked out</summary>
+          <ul>
+            <li><b>Maintenance calories</b> come from the same formula as "Calculate ranges": Mifflin–St Jeor resting energy × 1.4, plus about 9 kcal per kg per training hour.</li>
+            <li><b>Fastest</b> assumes you eat at the bottom of your calorie range every day. <b>Slowest</b> assumes the top of the lower 25% of the range. For weight gain it is mirrored: the top of the range, and the bottom of the upper 25%.</li>
+            <li><b>Day by day</b>, the gap between maintenance and intake changes weight at 7,700 kcal per kg. Maintenance is then recalculated from the new weight, so the line flattens as you get closer: a lighter body burns less, which shrinks the deficit.</li>
+            <li>If intake meets maintenance before the target, the line levels off and that end of the range doesn't reach the target.</li>
+          </ul>
+          <p><b>Caveats</b></p>
+          <ul>
+            <li><b>Maintenance is an estimate.</b> The formula is within ±10% for about 70–80% of people, and the activity factor adds more error. 10% can move the date by weeks or months.</li>
+            <li><b>Water weight.</b> The first 1–2 weeks usually drop faster than the line (glycogen and water), and daily weigh-ins swing by ±1 kg.</li>
+            <li><b>Metabolic adaptation.</b> After a sustained deficit the body tends to burn a bit less than any formula predicts, so real progress usually lands nearer the slowest line or behind it.</li>
+            <li><b>Logging accuracy.</b> Photo-based and self-logged intake tends to undercount. If your real intake is higher than logged, the dates slip.</li>
+            <li><b>7,700 kcal per kg</b> assumes the change is mostly fat. Early loss and weight gain include more lean tissue and water, which take fewer calories per kg.</li>
+            <li><b>It uses your saved profile</b> and calorie range, starting from today. It doesn't use your logged meals or past weigh-ins.</li>
+          </ul>
+        </details>
+      </section>
       <section class="card">
         <div class="goals-head">
           <h2>Daily ranges</h2>

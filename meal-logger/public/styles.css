@@ -264,3 +264,8 @@ dialog label.check input { width: auto; margin: 0; }
 .x-list label { display: flex; align-items: center; gap: 8px; padding: 6px 2px; font-size: .9rem; color: var(--text); border-bottom: 1px solid var(--line); }
 .x-list input { width: auto; margin: 0; }
 .x-list span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-notes { margin-top: 10px; font-size: .85rem; color: var(--muted); }
+.proj-notes summary { cursor: pointer; }
+.proj-notes ul { margin: 6px 0; padding-left: 18px; }
+.proj-notes li { margin: 3px 0; }
+.proj-notes p { margin: 8px 0 0; }
