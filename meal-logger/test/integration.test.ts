@@ -76,7 +76,7 @@ describe("/log", () => {
   it("shows per-item macros and leaves the meal id in /ask history", async () => {
     const u = (await resolveUser({ ...env, MOCK_ESTIMATE: "1" }, "111"))!;
     await env.DB.prepare("DELETE FROM discord_chat WHERE user_id = ?").bind(u.id).run();
-    const text = await logMeal({ ...env, MOCK_ESTIMATE: "1" }, u.id, null, "chicken and rice");
+    const text = await logMeal({ ...env, MOCK_ESTIMATE: "1" }, u.id, [], "chicken and rice");
     expect(text).toMatch(/• Grilled chicken breast \(.+\): \d+ kcal · P \d+g · C \d+g · F \d+g/);
     const hist = await loadChat(env, u.id);
     expect(hist.map((h) => h.role)).toEqual(["user", "assistant"]);

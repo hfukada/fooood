@@ -1,6 +1,6 @@
 import type { Env } from "../env";
 import { tz } from "../env";
-import { estimateMeal } from "../estimate";
+import { estimateMeal, MAX_PHOTOS } from "../estimate";
 import { insertMeal, listMeals, toBase64, totals } from "../meals";
 import { BOT_LLM, chat } from "./chat";
 import { appendChat, clearChat } from "./history";
@@ -51,7 +51,7 @@ export async function handleDiscord(request: Request, env: Env, ctx: Pick<Execut
       const note = (opt("note") as string | undefined)?.trim() || null;
       if (att && !isImage(att)) return reply("That attachment doesn't look like a photo.", true);
       if (!att && !note) return reply("Add a photo, a note, or both.", true);
-      return later(() => logMeal(env, user.id, att ?? null, note));
+      return later(() => logMeal(env, user.id, att ? [att] : [], note));
     }
     case "Log meal": {
       const msg = i.data.target_id ? i.data.resolved?.messages?.[i.data.target_id] : undefined;
@@ -60,8 +60,8 @@ export async function handleDiscord(request: Request, env: Env, ctx: Pick<Execut
       const note = msg.content.trim() || null;
       if (!photos.length && !note) return reply("That message has no photo or text to log.", true);
       return later(async () => {
-        const text = await logMeal(env, user.id, photos[0] ?? null, note);
-        return photos.length > 1 ? `${text}\n_Only the first photo was used._` : text;
+        const text = await logMeal(env, user.id, photos.slice(0, MAX_PHOTOS), note);
+        return photos.length > MAX_PHOTOS ? `${text}\n_Only the first ${MAX_PHOTOS} photos were used._` : text;
       });
     }
     case "ask": {
@@ -79,13 +79,13 @@ export async function handleDiscord(request: Request, env: Env, ctx: Pick<Execut
   }
 }
 
-export async function logMeal(env: Env, userId: string, att: Attachment | null, note: string | null): Promise<string> {
+export async function logMeal(env: Env, userId: string, atts: Attachment[], note: string | null): Promise<string> {
   const zone = tz(env);
-  // The photo is used for the estimate only, not stored.
-  const image: DownloadedImage | null = att ? await downloadImage(att) : null;
+  // Photos are used for the estimate only, not stored.
+  const images: DownloadedImage[] = await Promise.all(atts.map(downloadImage));
   const now = new Date();
   const est = await estimateMeal(env, {
-    imageBase64: image ? toBase64(image.bytes) : undefined, mediaType: image?.mediaType, note: note ?? undefined,
+    images: images.map((i) => ({ base64: toBase64(i.bytes), mediaType: i.mediaType })), note: note ?? undefined,
     nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`, userId,
   }, BOT_LLM);
   const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
@@ -102,7 +102,7 @@ export async function logMeal(env: Env, userId: string, att: Attachment | null, 
   ].filter(Boolean).join("\n");
   // So a follow-up /ask knows which meal "this" is. The meal is already saved, so a failure here only costs that context.
   try {
-    await appendChat(env, userId, `/log ${note ?? ""}${att ? " (photo attached)" : ""}`.trim(), `${text}\n[meal_id: ${meal.id}]`);
+    await appendChat(env, userId, `/log ${note ?? ""}${atts.length ? ` (${atts.length > 1 ? `${atts.length} photos` : "photo"} attached)` : ""}`.trim(), `${text}\n[meal_id: ${meal.id}]`);
   } catch (e) {
     console.error("could not save /log to chat history", e);
   }

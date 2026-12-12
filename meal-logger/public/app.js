@@ -1,6 +1,6 @@
 // Meal Log front end: plain ES modules, no build step.
 const $ = (id) => document.getElementById(id);
-const state = { user: null, meals: [], photo: null }; // meals: every meal loaded into the feed
+const state = { user: null, meals: [] }; // meals: every meal loaded into the feed
 
 function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
@@ -295,14 +295,25 @@ function mealCard(m) {
   const status = el.querySelector(".meal-status");
   const setStatus = (msg, err = false) => { status.textContent = msg; status.classList.toggle("error", err); };
 
+  // A correction and/or photos of more food from this meal, which Claude adds to it.
   const revise = el.querySelector(".revise");
+  const btn = revise.querySelector("button.primary");
+  const tray = photoTray(revise.querySelector("input[type=file]"), revise.querySelector(".thumbs"), (n, msg) => {
+    btn.textContent = n ? "Add" : "Fix";
+    setStatus(msg ?? "", !!msg);
+  });
   revise.onsubmit = async (e) => {
     e.preventDefault();
     const correction = revise.correction.value.trim();
-    if (!correction) return;
-    const btn = revise.querySelector("button"); btn.disabled = true; setStatus("Asking Claude to revise…");
+    if (!correction && !tray.count) return;
+    btn.disabled = true;
+    setStatus(tray.count ? `Adding ${tray.count > 1 ? `${tray.count} photos` : "the photo"} to this meal…` : "Asking Claude to revise…");
+    const fd = new FormData();
+    fd.append("correction", correction);
+    tray.appendTo(fd);
     try {
-      const updated = await api(`/api/meals/${m.id}/revise`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ correction }) });
+      const updated = await api(`/api/meals/${m.id}/revise`, { method: "POST", body: fd });
+      tray.clear();
       replaceMeal(updated, true, updated.notes);
     } catch (err) { setStatus(err.message, true); btn.disabled = false; }
   };
@@ -383,21 +394,56 @@ async function resizeImage(file, maxSide = 1568, quality = 0.85) {
   return new Promise((res) => canvas.toBlob((b) => res(b || file), "image/jpeg", quality));
 }
 
-$("photoInput").onchange = async () => {
-  const f = $("photoInput").files[0];
-  if (!f) return;
-  state.photo = await resizeImage(f);
-  const prev = $("photoPreview");
-  prev.src = URL.createObjectURL(state.photo); prev.hidden = false;
-  $("photoHint").hidden = true;
-};
+const MAX_PHOTOS = 8; // as in src/estimate.ts
+
+/**
+ * Photos picked for one estimate, shown as removable thumbnails in `thumbs`. Each pick from `input` adds to the list,
+ * so photos can be taken one at a time. onChange(count, error?) runs after every change.
+ */
+function photoTray(input, thumbs, onChange = () => {}) {
+  let photos = []; // { blob, url }
+  const render = (msg) => {
+    thumbs.replaceChildren(...photos.map((p, i) => {
+      const fig = document.createElement("div"); fig.className = "thumb";
+      const img = new Image(); img.src = p.url; img.alt = `Photo ${i + 1}`;
+      const x = document.createElement("button");
+      x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", `Remove photo ${i + 1}`);
+      x.onclick = () => { URL.revokeObjectURL(p.url); photos.splice(i, 1); render(); };
+      fig.append(img, x);
+      return fig;
+    }));
+    thumbs.hidden = !photos.length;
+    onChange(photos.length, msg);
+  };
+  input.onchange = async () => {
+    const files = [...input.files];
+    input.value = ""; // so picking the same file again still fires change
+    const room = MAX_PHOTOS - photos.length;
+    for (const f of files.slice(0, room)) {
+      const blob = await resizeImage(f);
+      photos.push({ blob, url: URL.createObjectURL(blob) });
+    }
+    render(files.length > room ? `At most ${MAX_PHOTOS} photos at a time.` : undefined);
+  };
+  return {
+    get count() { return photos.length; },
+    appendTo(fd) { photos.forEach((p, i) => fd.append("photo", p.blob, `meal-${i + 1}.jpg`)); },
+    clear() { photos.forEach((p) => URL.revokeObjectURL(p.url)); photos = []; render(); },
+  };
+}
+
+const logTray = photoTray($("photoInput"), $("logThumbs"), (n, msg) => {
+  $("photoPick").classList.toggle("compact", n > 0);
+  $("photoHint").textContent = n ? "📷 Add another photo" : "📷 Take or choose photos";
+  setLog(msg ?? "", !!msg);
+});
 
 $("logForm").onsubmit = async (e) => {
   e.preventDefault();
   const note = $("noteInput").value.trim();
-  if (!state.photo && !note) { setLog("Add a photo or a note first.", true); return; }
+  if (!logTray.count && !note) { setLog("Add a photo or a note first.", true); return; }
   const fd = new FormData();
-  if (state.photo) fd.append("photo", state.photo, "meal.jpg");
+  logTray.appendTo(fd);
   if (note) fd.append("note", note);
   const when = $("eatenAt").value;
   if (when) fd.append("eaten_at", new Date(when).toISOString());
@@ -423,8 +469,7 @@ function setLog(msg, err = false) { $("logStatus").textContent = msg; $("logStat
 $("addMeal").onclick = () => { setLog(""); $("logDialog").showModal(); };
 $("logCancel").onclick = () => $("logDialog").close();
 function resetForm() {
-  state.photo = null; $("photoInput").value = ""; $("noteInput").value = ""; $("eatenAt").value = "";
-  $("photoPreview").hidden = true; $("photoHint").hidden = false;
+  logTray.clear(); $("noteInput").value = ""; $("eatenAt").value = "";
 }
 
 // ---------- Settings: profile and goal ranges ----------

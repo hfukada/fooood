@@ -173,10 +173,10 @@
   <dialog id="logDialog" class="log">
     <form id="logForm">
       <h2>Add meal</h2>
+      <div id="logThumbs" class="thumbs" hidden></div>
       <label class="photo-pick" id="photoPick">
-        <input id="photoInput" type="file" accept="image/*" hidden />
-        <img id="photoPreview" alt="" hidden />
-        <span id="photoHint">📷 Take or choose a photo</span>
+        <input id="photoInput" type="file" accept="image/*" multiple hidden />
+        <span id="photoHint">📷 Take or choose photos</span>
       </label>
       <textarea id="noteInput" rows="2" placeholder="Optional note: &quot;half portion&quot;, &quot;oat milk latte&quot;, &quot;no dressing&quot;…"></textarea>
       <details class="when">
@@ -314,8 +314,14 @@
         </form>
         <table class="items"><thead><tr><th>Item</th><th>kcal</th><th>P</th><th>C</th><th>F</th></tr></thead><tbody></tbody></table>
         <form class="revise">
-          <input name="correction" placeholder="Tell Claude what to fix, e.g. &quot;it was 2 eggs, not 3&quot;" />
-          <button class="primary small">Fix</button>
+          <div class="thumbs" hidden></div>
+          <div class="revise-row">
+            <label class="add-photo" title="Add photos of more food from this meal" aria-label="Add photos of more food from this meal">
+              <input type="file" accept="image/*" multiple hidden />📷
+            </label>
+            <input name="correction" placeholder="Tell Claude what to fix, e.g. &quot;it was 2 eggs, not 3&quot;" />
+            <button class="primary small">Fix</button>
+          </div>
         </form>
         <details class="manual">
           <summary>Edit numbers by hand</summary>

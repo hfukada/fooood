@@ -11,6 +11,9 @@ export type ImageType = (typeof IMAGE_TYPES)[number];
 export const isImageType = (t: string | null | undefined): t is ImageType => IMAGE_TYPES.includes(t as ImageType);
 /** Claude's per-image limit. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/** Photos per estimate. Claude takes up to 100 a request; this keeps uploads, cost and latency sane. */
+export const MAX_PHOTOS = 8;
+export interface Photo { base64: string; mediaType: ImageType }
 
 const ItemBase = z.object({
   name: z.string().describe("Display name, as specific as useful, e.g. 'Häagen-Dazs vanilla ice cream'"),
@@ -67,8 +70,8 @@ export type PreviousEstimate = Omit<MealEstimate, "notes" | "eaten_at_local" | "
   { notes?: string; calcium_mg?: number; vitamin_k_mcg?: number; items: StoredItem[] };
 
 export interface EstimateInput {
-  imageBase64?: string;
-  mediaType?: ImageType;
+  /** Photos of the meal, or with previous: photos of more food from the same meal, to add to it. Used for the estimate only, not stored. */
+  images?: Photo[];
   note?: string;
   /** Existing estimate to revise (used for corrections from the web app or Discord chat). */
   previous?: PreviousEstimate;
@@ -93,15 +96,19 @@ Guidelines:
 - The meal-level totals must equal the sums over items for every nutrient.
 - For each item, food is a short generic name used to group the same food across meals (the same food always gets the same name), and category is the closest allowed category.
 - For calcium and vitamin K, count dairy, fortified foods (plant milks, tofu set with calcium, cereals), small-boned fish, leafy greens and natto, and use typical food-composition values.
+- Several photos of a new meal show the same meal (different dishes, angles or close-ups of a label): count each food once even when it appears in more than one photo.
 - Trust the user's text over the photo when they conflict (for example, "I only ate half" or "this is diet soda").
 - When revising a previous estimate, keep everything the user did not dispute and change only what their correction implies.
+- When photos come with a previous estimate, they show more food from that same meal (a second plate, a dessert, a drink): add their items to the previous items. Keep the previous items unless the user's correction says otherwise, and don't add a food again when a photo just shows something already in the previous estimate. Update the title if the meal is now better described another way.
 - confidence is "high" for packaged foods or clearly identifiable simple meals, "medium" for typical plated meals, "low" when items or portions are hard to see.
 - If something is not food or the image is unusable, return zeros with confidence "low" and say why in notes.
 - eaten_at_local: only when the note says when the meal was eaten and the current local time is given; otherwise an empty string.
 - When the user's own foods are listed, they are foods this user eats often, with exact per-unit values. Match an item to one when the note or photo names it (by name or alias) or it clearly looks like it (for example, sliced white bread when "Shokupan" is listed). For a match, set my_food_id and my_food_units (how many units, from the note, the photo or what the user usually has: 1 if unclear) and use units x the per-unit values; the user's values beat typical values. Otherwise set my_food_id to an empty string and my_food_units to 0.`;
 
 export async function estimateMeal(env: Env, input: EstimateInput, opts: EstimateOptions = {}): Promise<EstimateResult> {
-  if (!input.imageBase64 && !input.note && !input.previous) {
+  const images = input.images ?? [];
+  if (images.length > MAX_PHOTOS) throw new Error(`At most ${MAX_PHOTOS} photos per meal`);
+  if (!images.length && !input.note && !input.previous) {
     throw new Error("Need a photo, a note, or a previous estimate");
   }
   const library = input.userId ? await listMyFoods(env, input.userId) : [];
@@ -109,20 +116,19 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   const { effort = "medium", ...clientOpts } = opts;
 
   const content: Anthropic.Beta.BetaContentBlockParam[] = [];
-  if (input.imageBase64) {
-    content.push({
-      type: "image",
-      source: { type: "base64", media_type: input.mediaType ?? "image/jpeg", data: input.imageBase64 },
-    });
-  }
+  images.forEach((img, i) => {
+    if (images.length > 1) content.push({ type: "text", text: `Photo ${i + 1}:` });
+    content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.base64 } });
+  });
   const lines: string[] = [];
   if (input.nowLocal) lines.push(`Current local time: ${input.nowLocal}`);
   if (input.note) lines.push(`User's note about this meal: ${input.note}`);
   if (input.previous) lines.push(`Previous estimate (JSON): ${JSON.stringify(input.previous)}`);
+  if (input.previous && images.length) lines.push(`The ${images.length > 1 ? `${images.length} photos show` : "photo shows"} more food from this meal: add it to the previous estimate.`);
   if (input.correction) lines.push(`User's correction: ${input.correction}`);
   if (library.length) lines.push(`User's own foods (JSON, values per unit): ${JSON.stringify(libraryForPrompt(library))}`);
   if (input.previous?.items.some((i) => i.category === undefined)) lines.push("Items in the previous estimate without food, category, fiber, calcium or vitamin K need those filled in.");
-  if (!input.note && !input.previous) lines.push("Estimate the nutrition for the meal in this photo.");
+  if (!input.note && !input.previous) lines.push(images.length > 1 ? "Estimate the nutrition for the meal in these photos." : "Estimate the nutrition for the meal in this photo.");
   content.push({ type: "text", text: lines.join("\n\n") });
 
   const slugs = (await loadCategories(env)).map((c) => c.slug);
@@ -185,6 +191,8 @@ function mockEstimate(input: EstimateInput, library: MyFood[] = []): EstimateRes
         { name: "Steamed broccoli", food: "broccoli", category: "vegetables", portion: "1 cup", calories: 55, protein_g: 3.7, carbs_g: 11, fat_g: 0.6,
           fiber_g: 4.4, calcium_mg: 60, vitamin_k_mcg: 95 },
         ...applyMyFoods(matched, library),
+        ...(input.previous ? (input.images ?? []) : []).map((_, i): MealItem => ({ name: `Added from photo ${i + 1}`, food: "added food", category: "other", portion: "1 units",
+          calories: 100, protein_g: 5, carbs_g: 10, fat_g: 4, fiber_g: 1, calcium_mg: 20, vitamin_k_mcg: 0 })),
       ],
       calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0, calcium_mg: 0, vitamin_k_mcg: 0,
       confidence: "medium",

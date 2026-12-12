@@ -1,7 +1,7 @@
 import { type Context, Hono } from "hono";
 import type { Env, User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
-import { isImageType, MAX_IMAGE_BYTES, type ImageType } from "./estimate";
+import { isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
 import { deleteMeal, editItem, listMeals, parseItemEdit, toApi, toBase64 } from "./meals";
 import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { handleDiscord } from "./discord/handler";
@@ -122,24 +122,26 @@ app.get("/api/explore", async (c) => {
   });
 });
 
-// Log a meal: photo and/or note -> Claude estimate -> saved row. The photo is used for the estimate only, not stored.
+/** Every "photo" field of a multipart form. Throws InputError. */
+async function formPhotos(form: FormData): Promise<Photo[]> {
+  const files = form.getAll("photo").filter((p): p is File => typeof p !== "string" && p.size > 0);
+  if (files.length > MAX_PHOTOS) throw new InputError(`At most ${MAX_PHOTOS} photos at a time`);
+  return Promise.all(files.map(async (f) => {
+    if (!isImageType(f.type)) throw new InputError(`Unsupported image type ${f.type}`);
+    if (f.size > MAX_IMAGE_BYTES) throw new InputError("Photo is larger than 5 MB");
+    return { base64: toBase64(await f.arrayBuffer()), mediaType: f.type };
+  }));
+}
+
+// Log a meal: photos and/or note -> Claude estimate -> saved row. Photos are used for the estimate only, not stored.
 app.post("/api/meals", async (c) => {
   const user = c.get("user");
   const form = await c.req.formData();
-  const photo = form.get("photo");
   const note = (form.get("note") as string | null)?.trim() || null;
   const eatenAt = (form.get("eaten_at") as string | null) || new Date().toISOString();
-
-  let imageBase64: string | undefined;
-  let mediaType: ImageType | undefined;
-  if (photo && typeof photo !== "string" && photo.size > 0) {
-    if (!isImageType(photo.type)) return c.json({ error: `Unsupported image type ${photo.type}` }, 400);
-    if (photo.size > MAX_IMAGE_BYTES) return c.json({ error: "Photo is larger than 5 MB" }, 400);
-    imageBase64 = toBase64(await photo.arrayBuffer());
-    mediaType = photo.type;
-  }
   try {
-    const { row, notes } = await logMeal(c.env, user.id, { imageBase64, mediaType, note, eatenAt, source: "web" });
+    const images = await formPhotos(form);
+    const { row, notes } = await logMeal(c.env, user.id, { images, note, eatenAt, source: "web" });
     return c.json({ ...toApi(row), notes }, 201);
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
@@ -147,12 +149,20 @@ app.post("/api/meals", async (c) => {
   }
 });
 
-// Ask Claude to revise a meal from a plain-language correction ("half portion", "no rice, add an egg").
-// Works from the previous estimate and note; the original photo isn't kept.
+// Ask Claude to revise a meal from a plain-language correction ("half portion", "no rice, add an egg") and/or photos of
+// more food from the same meal, which are added to it. JSON {correction}, or multipart with correction and photo fields.
+// Works from the previous estimate and note; earlier photos aren't kept.
 app.post("/api/meals/:id/revise", async (c) => {
-  const { correction } = await c.req.json<{ correction?: string }>();
   try {
-    const r = await reviseMeal(c.env, c.get("user").id, c.req.param("id"), correction ?? "", "web");
+    let correction = "", images: Photo[] = [];
+    if ((c.req.header("content-type") ?? "").startsWith("multipart/form-data")) {
+      const form = await c.req.formData();
+      correction = (form.get("correction") as string | null) ?? "";
+      images = await formPhotos(form);
+    } else {
+      correction = (await c.req.json<{ correction?: string }>()).correction ?? "";
+    }
+    const r = await reviseMeal(c.env, c.get("user").id, c.req.param("id"), correction, "web", images);
     if (!r) return c.json({ error: "Not found" }, 404);
     return c.json({ ...toApi(r.row), notes: r.notes });
   } catch (e) {

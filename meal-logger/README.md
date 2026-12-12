@@ -4,7 +4,8 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 
 ## What's in v1
 
-- Photo and/or text logging. The browser shrinks photos to 1568 px JPEG before upload. Photos are used for the estimate only and are not stored.
+- Photo and/or text logging, up to 8 photos per meal (different dishes, angles, a label). The browser shrinks photos to 1568 px JPEG before upload. Photos are used for the estimate only and are not stored.
+- Add photos to an existing meal (📷 next to "Fix"): Claude adds the food in them to the previous estimate (a second plate, a dessert), without re-counting what's already there.
 - Per-item breakdown (portion, kcal, P/C/F) with a confidence level. Each item also stores fiber, calcium, vitamin K, a generic food name (e.g. "ice cream") and a category from the `food_categories` table; meal totals are the item sums.
 - "Tell Claude what to fix" on any meal: plain-language corrections ("it was 2 eggs", "half portion") re-run the estimate from the previous estimate and note.
 - Hand edits of the numbers, and delete.
@@ -38,7 +39,7 @@ public/              Static front end (no build step)
 test/                vitest unit + local D1 integration tests
 ```
 
-API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo, note, eaten_at), `POST /api/meals/:id/revise` ({correction}), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`, `GET /api/my-foods` ({foods, categories}), `POST /api/my-foods`, `PUT /api/my-foods/:id`, `DELETE /api/my-foods/:id`.
+API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo (repeatable, up to 8), note, eaten_at), `POST /api/meals/:id/revise` ({correction} as JSON, or multipart with correction and photo fields to add food from photos), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`, `GET /api/my-foods` ({foods, categories}), `POST /api/my-foods`, `PUT /api/my-foods/:id`, `DELETE /api/my-foods/:id`.
 
 Auth: `GET /auth/login`, `GET /auth/callback`, `GET /auth/logout`.
 

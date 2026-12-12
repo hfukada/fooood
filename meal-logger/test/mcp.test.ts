@@ -186,8 +186,8 @@ describe("mcp tools", () => {
     const r = await tool(token, "log_meal", { image_url: "https://evil.example/a.jpg" });
     expect(r.isError).toBe(true);
     expect(r.data.error).toMatch(/discordapp/);
-    const both = await tool(token, "log_meal", { image_url: "https://cdn.discordapp.com/a.jpg", image_base64: "AAAA" });
-    expect(both.data.error).toMatch(/not both/);
+    const many = await tool(token, "log_meal", { image_base64: "AAAA", image_urls: Array(8).fill("https://cdn.discordapp.com/a.jpg") });
+    expect(many.data.error).toMatch(/At most 8 photos/);
   });
 
   it("can't touch someone else's meal", async () => {

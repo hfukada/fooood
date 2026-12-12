@@ -93,3 +93,38 @@ describe("food_stats tool", () => {
     expect(listed.meals[0].items.map((i: any) => i.food)).toEqual(["chicken breast", "white rice", "broccoli"]);
   });
 });
+
+describe("photos", () => {
+  // A 1x1 PNG; the mock estimator never looks at it.
+  const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+  const photo = () => new File([PNG], "meal.png", { type: "image/png" });
+  const form = (fields: Record<string, string>, photos: number) => {
+    const f = new FormData();
+    for (const [k, v] of Object.entries(fields)) f.append(k, v);
+    for (let i = 0; i < photos; i++) f.append("photo", photo());
+    return { method: "POST", body: f };
+  };
+
+  it("logs a meal from several photos and adds photos to an existing meal", async () => {
+    const res = await req("/api/meals", form({ eaten_at: "2026-12-06T08:00:00.000Z" }, 3));
+    expect(res.status).toBe(201);
+    const meal = await res.json<any>();
+    expect(meal.items.length).toBe(3);
+
+    const added = await (await req(`/api/meals/${meal.id}/revise`, form({ correction: "" }, 2))).json<any>();
+    expect(added.items.map((i: any) => i.name)).toContain("Added from photo 2");
+    expect(added.calories).toBe(meal.calories + 200);
+    const edit = await env.DB.prepare("SELECT reason FROM meal_edits WHERE meal_id = ? ORDER BY id DESC").bind(meal.id).first<{ reason: string }>();
+    expect(edit?.reason).toBe("added 2 photos");
+
+    // JSON corrections still work; an empty revise is refused.
+    expect((await req(`/api/meals/${meal.id}/revise`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ correction: "half" }) })).status).toBe(200);
+    expect((await req(`/api/meals/${meal.id}/revise`, form({ correction: " " }, 0))).status).toBe(400);
+  });
+
+  it("refuses too many photos or the wrong type", async () => {
+    expect((await req("/api/meals", form({}, 9))).status).toBe(400);
+    const f = new FormData(); f.append("photo", new File(["hi"], "x.txt", { type: "text/plain" }));
+    expect((await req("/api/meals", { method: "POST", body: f })).status).toBe(400);
+  });
+});

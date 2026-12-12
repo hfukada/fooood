@@ -8,7 +8,7 @@ import * as z from "zod";
 import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { mayUse } from "./auth";
 import { type Env, tz, type User } from "./env";
-import { IMAGE_TYPES, MAX_IMAGE_BYTES } from "./estimate";
+import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
 import { foodStats, GROUPS, loadCategories, parseFoodQuery } from "./foods";
 import { fetchImageUrl, IMAGE_HOSTS } from "./imageurl";
 import { InputError, NUTRIENTS, parseGoals, parseProfile, suggestGoals } from "./goals";
@@ -158,42 +158,53 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
 
   if (!canWrite) return server;
 
+  // Photos as base64 and/or Discord links; all of them go to one estimate.
+  const photoArgs = (what: string) => ({
+    image_base64: z.string().optional().describe(`${what}, base64 (at most 5 MB decoded)`),
+    media_type: z.enum(IMAGE_TYPES).optional().describe("image_base64's type; defaults to image/jpeg"),
+    image_url: z.string().max(4000).optional().describe(
+      `${what} by link instead of base64: a Discord attachment URL (${IMAGE_HOSTS.join(" or ")}), passed exactly as given`),
+    image_urls: z.array(z.string().max(4000)).max(MAX_PHOTOS).optional().describe(
+      `More photos by link, like image_url, when there are several (at most ${MAX_PHOTOS} photos in all)`),
+  });
+  type PhotoArgs = { image_base64?: string; media_type?: Photo["mediaType"]; image_url?: string; image_urls?: string[] };
+  const collectPhotos = async ({ image_base64, media_type, image_url, image_urls }: PhotoArgs): Promise<Photo[]> => {
+    const urls = [...(image_url ? [image_url] : []), ...(image_urls ?? [])];
+    if (urls.length + (image_base64 ? 1 : 0) > MAX_PHOTOS) throw new InputError(`At most ${MAX_PHOTOS} photos`);
+    if (image_base64 && image_base64.length * 0.75 > MAX_IMAGE_BYTES) throw new InputError("Photo is larger than 5 MB");
+    const fetched = await Promise.all(urls.map(async (u) => {
+      const img = await fetchImageUrl(u);
+      return { base64: toBase64(img.bytes), mediaType: img.mediaType };
+    }));
+    return [...(image_base64 ? [{ base64: image_base64, mediaType: media_type ?? "image/jpeg" }] : []), ...fetched];
+  };
+
   server.registerTool("log_meal", {
     title: "Log meal",
-    description: "Log a meal from a description and/or a photo. Claude estimates the foods and nutrients (matching My foods) and saves it. " +
+    description: "Log a meal from a description and/or one or more photos of it. Claude estimates the foods and nutrients (matching My foods) and saves it. " +
       "Returns the saved meal and the estimator's notes.",
     inputSchema: {
       note: z.string().max(2000).optional().describe("What was eaten, e.g. \"2 slices of shokupan with butter, black coffee\""),
-      image_base64: z.string().optional().describe("Photo of the meal, base64 (at most 5 MB decoded)"),
-      media_type: z.enum(IMAGE_TYPES).optional().describe("The photo's type; defaults to image/jpeg"),
-      image_url: z.string().max(4000).optional().describe(
-        `Photo of the meal by link instead of base64: a Discord attachment URL (${IMAGE_HOSTS.join(" or ")}), passed exactly as given`),
+      ...photoArgs("Photo of the meal"),
       eaten_at: z.string().optional().describe(`When it was eaten: local time YYYY-MM-DDTHH:MM in ${zone}, or ISO 8601 with an offset. Defaults to now.`),
     },
     annotations: additive,
-  }, tool(async ({ note, image_base64, media_type, image_url, eaten_at }) => {
-    if (image_base64 && image_url) throw new InputError("Send image_base64 or image_url, not both");
-    if (image_base64 && image_base64.length * 0.75 > MAX_IMAGE_BYTES) throw new InputError("Photo is larger than 5 MB");
-    if (image_url) {
-      const img = await fetchImageUrl(image_url);
-      image_base64 = toBase64(img.bytes);
-      media_type = img.mediaType;
-    }
+  }, tool(async ({ note, eaten_at, ...photos }) => {
     const r = await logMeal(env, user.id, {
-      imageBase64: image_base64 || undefined, mediaType: image_base64 ? media_type ?? "image/jpeg" : undefined,
-      note: note?.trim() || null, eatenAt: eatenAt(eaten_at, zone), source: "mcp",
+      images: await collectPhotos(photos), note: note?.trim() || null, eatenAt: eatenAt(eaten_at, zone), source: "mcp",
     });
     return { meal: mealView(r.row, zone), notes: r.notes };
   }));
 
   server.registerTool("revise_meal", {
     title: "Revise meal",
-    description: "Re-estimate a meal from a plain-language correction (\"half portion\", \"no rice, add an egg\"). " +
-      "Keeps what the correction doesn't dispute. Replaces the meal's items and totals.",
-    inputSchema: { id, correction: z.string().min(1).max(2000) },
+    description: "Re-estimate a meal from a plain-language correction (\"half portion\", \"no rice, add an egg\") and/or photos of more food " +
+      "from the same meal (a second plate, a dessert), which are added to it. " +
+      "Keeps what the correction doesn't dispute. Replaces the meal's items and totals. Give a correction, photos, or both.",
+    inputSchema: { id, correction: z.string().max(2000).optional(), ...photoArgs("Photo of more food from this meal") },
     annotations: { ...overwrite, idempotentHint: false },
-  }, tool(async ({ id, correction }) => {
-    const r = await reviseMeal(env, user.id, id, correction, "mcp");
+  }, tool(async ({ id, correction, ...photos }) => {
+    const r = await reviseMeal(env, user.id, id, correction ?? "", "mcp", await collectPhotos(photos));
     if (!r) throw notFound("meal");
     return { meal: mealView(r.row, zone), notes: r.notes };
   }));

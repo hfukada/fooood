@@ -1,28 +1,39 @@
 // Write actions shared by the web API (src/index.ts) and the MCP server (src/mcp.ts), so both change data the same way.
 import type { Env, User } from "./env";
-import { estimateMeal, type ImageType } from "./estimate";
+import { estimateMeal, MAX_PHOTOS, type Photo } from "./estimate";
 import { type Goals, InputError, NUTRIENTS, type Profile } from "./goals";
 import { applyEstimate, type Editable, getMeal, insertMeal, type MealRow, rowToEstimate, type Source, updateMeal } from "./meals";
 
-/** Photo and/or note -> Claude estimate -> saved row. The photo is used for the estimate only, not stored. */
+const checkCount = (images: Photo[]) => {
+  if (images.length > MAX_PHOTOS) throw new InputError(`At most ${MAX_PHOTOS} photos at a time`);
+};
+
+/** Photos and/or note -> Claude estimate -> saved row. Photos are used for the estimate only, not stored. */
 export async function logMeal(
   env: Env, userId: string,
-  m: { imageBase64?: string; mediaType?: ImageType; note: string | null; eatenAt: string; source: Source },
+  m: { images?: Photo[]; note: string | null; eatenAt: string; source: Source },
 ) {
-  if (!m.imageBase64 && !m.note) throw new InputError("Add a photo or a note");
-  const estimate = await estimateMeal(env, { imageBase64: m.imageBase64, mediaType: m.mediaType, note: m.note ?? undefined, userId });
+  const images = m.images ?? [];
+  if (!images.length && !m.note) throw new InputError("Add a photo or a note");
+  checkCount(images);
+  const estimate = await estimateMeal(env, { images, note: m.note ?? undefined, userId });
   const row = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: m.eatenAt, note: m.note, source: m.source }, estimate, `logged from ${m.source}`);
   return { row, notes: estimate.notes };
 }
 
-/** Re-estimates a meal from a plain-language correction, starting from its previous estimate and note. Null when not found. */
-export async function reviseMeal(env: Env, userId: string, mealId: string, correction: string, source: Source) {
+/**
+ * Re-estimates a meal from its previous estimate and note, plus a plain-language correction and/or photos of more food
+ * from the same meal (which are added to it). Null when not found.
+ */
+export async function reviseMeal(env: Env, userId: string, mealId: string, correction: string, source: Source, images: Photo[] = []) {
+  const said = correction.trim();
+  if (!said && !images.length) throw new InputError("Say what to change or add a photo");
+  checkCount(images);
   const meal = await getMeal(env, userId, mealId);
   if (!meal) return null;
-  const said = correction.trim();
-  if (!said) throw new InputError("Say what to change");
-  const estimate = await estimateMeal(env, { note: meal.note ?? undefined, previous: rowToEstimate(meal), correction: said, userId });
-  const row = await applyEstimate(env, userId, meal.id, estimate, { reason: `revise: ${said}`, source });
+  const estimate = await estimateMeal(env, { note: meal.note ?? undefined, previous: rowToEstimate(meal), correction: said || undefined, images, userId });
+  const reason = [images.length && `added ${images.length} photo${images.length > 1 ? "s" : ""}`, said && `revise: ${said}`].filter(Boolean).join("; ");
+  const row = await applyEstimate(env, userId, meal.id, estimate, { reason, source });
   return row && { row, notes: estimate.notes };
 }
 
