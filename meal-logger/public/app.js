@@ -2,6 +2,58 @@
 const $ = (id) => document.getElementById(id);
 const state = { user: null, meals: [] }; // meals: every meal loaded into the feed
 
+// ---------- History: the back button steps through views, the Trends range and Breakdowns settings, and closes dialogs ----------
+// Each entry holds the whole navigable state, so going back restores it. An open dialog adds an entry on top; closing the
+// dialog from the page pops it. Changes made while that pop is in flight wait for it, so they land after it.
+const nav = { restoring: false, backPending: false, queued: [], navClosing: false };
+const navState = () => ({ view, days: trends.days, xs: structuredClone(xs) });
+const navUrl = () => (view === "feed" ? location.pathname : `#${view}`);
+function whenSettled(f) { if (nav.backPending) nav.queued.push(f); else f(); }
+/** Records the current state: a new entry, or with replace (boot) the current one. */
+function pushNav(replace = false) {
+  if (nav.restoring) return;
+  whenSettled(() => {
+    const s = navState();
+    if (replace || !history.state) return history.replaceState(s, "", navUrl());
+    if (!history.state.dialog && JSON.stringify(history.state) === JSON.stringify(s)) return;
+    history.pushState(s, "", navUrl());
+  });
+}
+function openDialog(d) {
+  d.showModal();
+  whenSettled(() => { if (d.open) history.pushState({ ...navState(), dialog: d.id }, "", location.href); });
+}
+// Registered before any dialog's own close handler, so a pop it starts is pending before that handler changes state.
+for (const d of document.querySelectorAll("dialog")) {
+  d.addEventListener("close", () => {
+    if (nav.navClosing || history.state?.dialog !== d.id) return;
+    nav.backPending = true;
+    history.back();
+  });
+}
+addEventListener("popstate", (e) => {
+  if (nav.backPending) {
+    nav.backPending = false;
+    const q = nav.queued.splice(0);
+    for (const f of q) f();
+    return;
+  }
+  const s = e.state;
+  nav.navClosing = true;
+  for (const d of document.querySelectorAll("dialog[open]")) if (s?.dialog !== d.id) d.close("");
+  nav.navClosing = false;
+  if (!s) return;
+  nav.restoring = true;
+  try {
+    const daysChanged = s.days !== trends.days, xsChanged = JSON.stringify(s.xs) !== JSON.stringify(xs);
+    trends.days = s.days;
+    if (xsChanged) { for (const k of Object.keys(xs)) delete xs[k]; Object.assign(xs, structuredClone(s.xs)); saveX(); }
+    if (s.view !== view) showView(s.view);
+    else if (view === "trends" && daysChanged) loadTrends();
+    else if (view === "breakdowns" && xsChanged) loadExplore();
+  } finally { nav.restoring = false; }
+});
+
 function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
 const r = (n) => Math.round(n ?? 0);
@@ -176,7 +228,7 @@ function openCal(d) {
   cal.months.clear();
   cal.month = new Date(d.getFullYear(), d.getMonth(), 1);
   cal.selected = ymd(d);
-  $("calDialog").showModal();
+  openDialog($("calDialog"));
   renderCal();
 }
 
@@ -466,7 +518,7 @@ $("logForm").onsubmit = async (e) => {
   finally { $("logBtn").disabled = false; }
 };
 function setLog(msg, err = false) { $("logStatus").textContent = msg; $("logStatus").classList.toggle("error", err); }
-$("addMeal").onclick = () => { setLog(""); $("logDialog").showModal(); };
+$("addMeal").onclick = () => { setLog(""); openDialog($("logDialog")); };
 $("logCancel").onclick = () => $("logDialog").close();
 function resetForm() {
   logTray.clear(); $("noteInput").value = ""; $("eatenAt").value = "";
@@ -610,12 +662,12 @@ function loadChartJs() {
 // Views: feed (default), trends, breakdowns, my foods and profile.
 const VIEWS = { feed: "feed", trends: "trends", breakdowns: "explore", myfoods: "myfoods", profile: "profile" }; // view name -> <main> id
 let view = "feed";
-/** Switches view; resolves when the view's data has loaded. */
-function showView(v) {
+/** Switches view and records it in history (replacing the current entry with replace); resolves when the view's data has loaded. */
+function showView(v, replace = false) {
   view = v;
   for (const [name, id] of Object.entries(VIEWS)) $(id).hidden = name !== v;
   for (const b of document.querySelectorAll(".tabbar [data-view]")) b.setAttribute("aria-pressed", String(b.dataset.view === v));
-  history.replaceState(null, "", v === "feed" ? location.pathname : `#${v}`);
+  pushNav(replace);
   if (v === "trends") return loadTrends();
   if (v === "breakdowns") { explore.key = ""; return loadExplore(); } // refetch on entry so new meals show
   if (v === "myfoods") return loadMyFoods();
@@ -683,7 +735,7 @@ document.addEventListener("touchmove", (e) => {
 }, { passive: true });
 document.addEventListener("touchend", () => endSwipe(true));
 document.addEventListener("touchcancel", () => endSwipe(false));
-for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); loadTrends(); };
+for (const b of document.querySelectorAll(".ranges button")) b.onclick = () => { trends.days = Number(b.dataset.days); pushNav(); loadTrends(); };
 const markRange = () => { for (const b of document.querySelectorAll(".ranges button")) b.setAttribute("aria-pressed", String(Number(b.dataset.days) === trends.days)); };
 
 async function loadTrends() {
@@ -798,7 +850,8 @@ const xs = (() => {
   catch { return structuredClone(X_DEFAULT); }
 })();
 const explore = { data: null, key: "", seq: 0, chart: null, tab: "category", draft: null };
-const saveX = () => localStorage.setItem("explore", JSON.stringify(xs));
+/** Persists Breakdowns settings and records them in history. */
+const saveX = () => { localStorage.setItem("explore", JSON.stringify(xs)); pushNav(); };
 
 function xBounds() {
   const today = startOfDay(new Date()), end = addDays(today, 1), y = today.getFullYear(), mo = today.getMonth();
@@ -1104,7 +1157,7 @@ $("xFiltersBtn").onclick = () => {
   explore.draft = structuredClone(xs.filters);
   $("xFilterSearch").value = "";
   renderFilterDialog();
-  $("xFilters").showModal();
+  openDialog($("xFilters"));
 };
 $("xFilterTabs").onclick = (e) => { const b = e.target.closest("button[data-tab]"); if (b) { explore.tab = b.dataset.tab; $("xFilterSearch").value = ""; renderFilterDialog(); } };
 $("xFilterSearch").oninput = renderFilterDialog;
@@ -1156,7 +1209,7 @@ async function openMyFood(f, { id = null, hint = "", onSaved = null } = {}) {
   $("mfTitle").textContent = id ? "Edit food" : "Add food";
   $("mfDelete").hidden = !id;
   setMfForm(hint);
-  $("mfDialog").showModal();
+  openDialog($("mfDialog"));
 }
 
 $("mfAdd").onclick = () => openMyFood(null);
@@ -1265,7 +1318,7 @@ async function openItem(meal, index) {
   form.my_food_unit.value = defaultMyFoodUnit();
   setItemStatus("");
   syncItemSave();
-  $("itemDialog").showModal();
+  openDialog($("itemDialog"));
 }
 
 /** Applies a new number of portions: scales the numbers. */
@@ -1338,7 +1391,7 @@ function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&
   try {
     state.user = await api("/api/me");
     const v = location.hash.slice(1);
-    await showView(Object.hasOwn(VIEWS, v) ? v : "feed");
+    await showView(Object.hasOwn(VIEWS, v) ? v : "feed", true);
   } catch (e) { $("days").innerHTML = `<p class="card status error">${escapeHtml(e.message)}</p>`; }
   finally {
     $("loader").classList.add("done");
