@@ -982,10 +982,9 @@ function xCompute() {
 
   const value = (g) => xs.group === "weekday" && xs.agg === "avg" ? g.sum / (wdDays.get(g.key)?.size || 1) : per(g.sum, undefined, [g]);
   let list = [...groups.values()].map((g) => ({ ...g, value: value(g) }));
-  if (G.order) list.sort((a, b) => G.order.indexOf(a.key) - G.order.indexOf(b.key));
-  // Largest first: by the per-meal average in Avg / meal (totals don't predict it), otherwise by total.
-  const rankOf = (g) => xs.agg === "meal" ? g.value ?? 0 : g.sum;
-  if (!G.order) list.sort((a, b) => rankOf(b) - rankOf(a));
+  // Largest first, by the value shown (time of day and weekday too; their colors still follow G.order).
+  const rankOf = (g) => g.value ?? 0;
+  list.sort((a, b) => rankOf(b) - rankOf(a));
   const grand = list.reduce((s, g) => s + g.sum, 0);
   for (const g of list) g.share = grand ? (g.sum / grand) * 100 : null;
   // Color follows the entity for fixed dimensions (time of day, weekday); by rank for open-ended ones.
