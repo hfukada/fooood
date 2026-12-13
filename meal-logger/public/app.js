@@ -351,7 +351,6 @@ function mealCard(m) {
   const revise = el.querySelector(".revise");
   const btn = revise.querySelector("button.primary");
   const tray = photoTray(revise.querySelector("input[type=file]"), revise.querySelector(".thumbs"), (n, msg) => {
-    btn.textContent = n ? "Add" : "Fix";
     setStatus(msg ?? "", !!msg);
   });
   revise.onsubmit = async (e) => {
