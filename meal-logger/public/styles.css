@@ -131,6 +131,7 @@ dialog .photo-pick { font-size: 1rem; }
 .cal-legend .dot { width: 7px; height: 7px; margin-left: 6px; }
 .more { display: block; margin: 16px auto; padding: 10px; background: none; border: 0; color: var(--muted); font-size: .9rem; }
 .more:disabled { cursor: default; }
+.seg button:disabled { opacity: .4; cursor: default; }
 
 dialog::backdrop { background: rgb(15 42 44 / .35); }
 dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--text); width: min(94vw, 440px); }
