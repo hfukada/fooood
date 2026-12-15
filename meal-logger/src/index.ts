@@ -8,6 +8,7 @@ import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
 import { deleteMyFood, listMyFoods, parseMyFood, saveMyFood } from "./myfoods";
+import { addHabit, deleteHabit, listHabits } from "./habits";
 import { oauthProvider, oauthRoutes } from "./oauth";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
@@ -229,7 +230,7 @@ app.post("/api/my-foods/estimate", async (c) => {
     const images = await formPhotos(form);
     const name = text("name"), description = text("description");
     if (!images.length && !name && !description) throw new InputError("Add a photo, a name or a description first");
-    return c.json(await estimateMyFood(c.env, { images, name, description }));
+    return c.json(await estimateMyFood(c.env, { images, name, description, userId: c.get("user").id }));
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
@@ -239,6 +240,22 @@ app.post("/api/my-foods", (c) => saveFood(c));
 app.put("/api/my-foods/:id", (c) => saveFood(c, c.req.param("id")));
 app.delete("/api/my-foods/:id", async (c) => {
   if (!(await deleteMyFood(c.env, c.get("user").id, c.req.param("id")))) return c.json({ error: "Not found" }, 404);
+  return c.body(null, 204);
+});
+
+// Eating habits (Profile page): short notes every estimate takes into account. Added and removed one at a time.
+app.get("/api/habits", async (c) => c.json({ habits: await listHabits(c.env, c.get("user").id) }));
+app.post("/api/habits", async (c) => {
+  try {
+    const b = await c.req.json<{ text?: unknown }>();
+    return c.json(await addHabit(c.env, c.get("user").id, b.text), 201);
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+});
+app.delete("/api/habits/:id", async (c) => {
+  if (!(await deleteHabit(c.env, c.get("user").id, c.req.param("id")))) return c.json({ error: "Not found" }, 404);
   return c.body(null, 204);
 });
 

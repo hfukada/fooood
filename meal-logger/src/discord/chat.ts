@@ -122,8 +122,11 @@ export async function chat(env: Env, userId: string, text: string): Promise<stri
       model: model(env),
       max_tokens: 4000,
       output_config: { effort: "low" },
+      // App-wide: tools + system, the same for everyone. Per user: top-level caching moves a breakpoint to the end of
+      // this user's conversation, so each tool round re-reads the rounds before it.
       system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
       tools: TOOLS,
+      cache_control: { type: "ephemeral" },
       messages,
     });
     if (res.stop_reason === "refusal") return "Sorry, I can't help with that one.";

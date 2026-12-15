@@ -164,6 +164,16 @@
         <button class="primary">Save</button>
       </div>
       <p id="goalsStatus" class="status" role="status"></p>
+      <section class="card habits">
+        <h2>Habits</h2>
+        <p class="muted">Claude takes these into account in every estimate. Keep each one short.</p>
+        <ul id="habitList" class="habit-list"></ul>
+        <div class="habit-add">
+          <input id="habitInput" type="text" maxlength="150" placeholder="e.g. a spoonful of yogurt is 25 g" aria-label="New habit" enterkeyhint="done" autocomplete="off" />
+          <button type="button" id="habitAdd" class="small" aria-label="Add habit">+</button>
+        </div>
+        <p id="habitStatus" class="status" role="status"></p>
+      </section>
       <section class="card account">
         <span id="whoami" class="muted"></span>
         <a href="/auth/logout">Sign out</a>

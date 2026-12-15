@@ -280,3 +280,13 @@ dialog label.check input { width: auto; margin: 0; }
 .mf-fill { display: grid; gap: 8px; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 12px; }
 .mf-fill legend { padding: 0 4px; font-size: .85rem; color: var(--muted); }
 .mf-fill #mfFillBtn { justify-self: end; }
+
+/* Habits (Profile page) */
+.habits p.muted { margin: 0 0 8px; font-size: .85rem; }
+.habit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.habit-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.habit-list li span { overflow-wrap: anywhere; }
+.habit-list li button, .habit-add button { min-width: 40px; padding: 6px 8px; font-size: 1.1rem; line-height: 1; }
+.habit-list li button { border: 0; background: none; color: var(--muted); }
+.habit-add { display: flex; gap: 8px; margin-top: 8px; }
+.habit-add input { flex: 1; min-width: 0; padding: 6px 8px; font-size: .9rem; }

@@ -546,6 +546,7 @@ function fillProfile() {
   setCalc("Fill in weight, height, age and sex, then Calculate. You can change any number before saving.");
   setGoalsStatus("");
   renderProjection();
+  loadHabits();
   $("whoami").textContent = u.email ? `Signed in as ${u.email}` : "";
 }
 const setGoalsStatus = (msg, err = false) => { $("goalsStatus").textContent = msg; $("goalsStatus").classList.toggle("error", err); };
@@ -567,6 +568,39 @@ $("goalsForm").onsubmit = async (e) => {
     setGoalsStatus("Saved.");
   } catch (err) { setGoalsStatus(`Not saved: ${err.message}`, true); }
 };
+
+// ---------- Habits (Profile page): short notes every estimate takes into account; saved as soon as they're added or removed ----------
+const setHabitStatus = (msg, err = false) => { $("habitStatus").textContent = msg; $("habitStatus").classList.toggle("error", err); };
+function renderHabits(habits) {
+  $("habitList").innerHTML = habits.map((h) =>
+    `<li><span>${escapeHtml(h.text)}</span><button type="button" class="small" data-id="${escapeHtml(h.id)}" aria-label="Remove habit">×</button></li>`).join("");
+  for (const b of $("habitList").querySelectorAll("button")) {
+    b.onclick = async () => {
+      const text = b.previousElementSibling.textContent;
+      if (!confirm(`Remove the habit “${text}”?`)) return;
+      try { await api(`/api/habits/${encodeURIComponent(b.dataset.id)}`, { method: "DELETE" }); setHabitStatus(""); loadHabits(); }
+      catch (e) { setHabitStatus(e.message, true); }
+    };
+  }
+}
+async function loadHabits() {
+  try { renderHabits((await api("/api/habits")).habits); } catch (e) { setHabitStatus(e.message, true); }
+}
+async function addHabit() {
+  const text = $("habitInput").value.trim();
+  if (!text) return $("habitInput").focus();
+  $("habitAdd").disabled = true;
+  try {
+    await jsonPost("/api/habits", { text });
+    $("habitInput").value = "";
+    setHabitStatus("");
+    await loadHabits();
+  } catch (e) { setHabitStatus(e.message, true); }
+  finally { $("habitAdd").disabled = false; }
+}
+$("habitAdd").onclick = addHabit;
+// Enter adds the habit rather than submitting the profile form around it.
+$("habitInput").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); addHabit(); } };
 
 // ---------- Target weight projection (Profile page) ----------
 // Day-by-day energy balance: weight changes by (intake − maintenance) / 7700 kg, and maintenance is

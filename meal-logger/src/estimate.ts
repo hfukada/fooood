@@ -4,6 +4,7 @@ import { z } from "zod";
 import { model, type Env } from "./env";
 import { type Category, loadCategories } from "./foods";
 import { client, fallback, type ClientOptions } from "./llm";
+import { type Habit, listHabits } from "./habits";
 import { applyMyFoods, libraryForPrompt, listMyFoods, type MyFood } from "./myfoods";
 
 export const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"] as const;
@@ -79,7 +80,7 @@ export interface EstimateInput {
   correction?: string;
   /** User's local "now", so phrases like "lunch yesterday" resolve into eaten_at_local. */
   nowLocal?: string;
-  /** Whose "My foods" library to match items against. Omit to estimate without one. */
+  /** Whose "My foods" library and habits to use. Omit to estimate without them. */
   userId?: string;
 }
 
@@ -103,7 +104,29 @@ Guidelines:
 - confidence is "high" for packaged foods or clearly identifiable simple meals, "medium" for typical plated meals, "low" when items or portions are hard to see.
 - If something is not food or the image is unusable, return zeros with confidence "low" and say why in notes.
 - eaten_at_local: only when the note says when the meal was eaten and the current local time is given; otherwise an empty string.
-- When the user's own foods are listed, they are foods this user eats often, with exact per-unit values. Match an item to one when the note or photo names it (by name or alias) or it clearly looks like it (for example, sliced white bread when "Shokupan" is listed). For a match, set my_food_id and my_food_units (how many units, from the note, the photo or what the user usually has: 1 if unclear) and use units x the per-unit values; the user's values beat typical values. Otherwise set my_food_id to an empty string and my_food_units to 0.`;
+- When the user's own foods are listed, they are foods this user eats often, with exact per-unit values. Match an item to one when the note or photo names it (by name or alias) or it clearly looks like it (for example, sliced white bread when "Shokupan" is listed). For a match, set my_food_id and my_food_units (how many units, from the note, the photo or what the user usually has: 1 if unclear) and use units x the per-unit values; the user's values beat typical values. Otherwise set my_food_id to an empty string and my_food_units to 0.
+- When the user's habits are listed, they say how this user usually eats, cooks and measures (for example "very little dressing" or "a spoonful of yogurt is 25 g"). Apply each habit to the items it concerns instead of typical values. What the photo or note clearly shows for this meal beats a habit, and a matched own food's per-unit values beat both. When a habit changed an estimate, say which in notes, briefly.`;
+
+/**
+ * The system prompt in two cached layers, so repeat requests reuse it:
+ * 1. app: the instructions, identical for every user and request (cached for an hour, shared by all users);
+ * 2. user: this user's habits and own foods, which change only when they edit them (cached for 5 minutes, e.g. a meal and its corrections).
+ * Everything per request (photos, notes, the time, corrections) goes in messages, after both breakpoints.
+ * Keep both layers byte-stable: no timestamps or ids, and the same order every time.
+ */
+export function buildSystem(app: string, user: string): Anthropic.Beta.BetaTextBlockParam[] {
+  const blocks: Anthropic.Beta.BetaTextBlockParam[] = [{ type: "text", text: app, cache_control: { type: "ephemeral", ttl: "1h" } }];
+  if (user) blocks.push({ type: "text", text: user, cache_control: { type: "ephemeral" } });
+  return blocks;
+}
+
+/** The per-user system block: habits and own foods (both listed in a fixed order), or "" if the user has neither. */
+export function userContext(habits: Habit[], library: MyFood[] = []): string {
+  const parts: string[] = [];
+  if (habits.length) parts.push(`User's habits:\n${habits.map((h) => `- ${h.text}`).join("\n")}`);
+  if (library.length) parts.push(`User's own foods (JSON, values per unit): ${JSON.stringify(libraryForPrompt(library))}`);
+  return parts.join("\n\n");
+}
 
 export async function estimateMeal(env: Env, input: EstimateInput, opts: EstimateOptions = {}): Promise<EstimateResult> {
   const images = input.images ?? [];
@@ -111,7 +134,7 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   if (!images.length && !input.note && !input.previous) {
     throw new Error("Need a photo, a note, or a previous estimate");
   }
-  const library = input.userId ? await listMyFoods(env, input.userId) : [];
+  const [library, habits] = input.userId ? await Promise.all([listMyFoods(env, input.userId), listHabits(env, input.userId)]) : [[], []];
   if (env.MOCK_ESTIMATE === "1") return mockEstimate(input, library);
   const { effort = "medium", ...clientOpts } = opts;
 
@@ -126,7 +149,6 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   if (input.previous) lines.push(`Previous estimate (JSON): ${JSON.stringify(input.previous)}`);
   if (input.previous && images.length) lines.push(`The ${images.length > 1 ? `${images.length} photos show` : "photo shows"} more food from this meal: add it to the previous estimate.`);
   if (input.correction) lines.push(`User's correction: ${input.correction}`);
-  if (library.length) lines.push(`User's own foods (JSON, values per unit): ${JSON.stringify(libraryForPrompt(library))}`);
   if (input.previous?.items.some((i) => i.category === undefined)) lines.push("Items in the previous estimate without food, category, fiber, calcium or vitamin K need those filled in.");
   if (!input.note && !input.previous) lines.push(images.length > 1 ? "Estimate the nutrition for the meal in these photos." : "Estimate the nutrition for the meal in this photo.");
   content.push({ type: "text", text: lines.join("\n\n") });
@@ -136,7 +158,7 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
     ...fallback(),
     model: model(env),
     max_tokens: 16000,
-    system: SYSTEM,
+    system: buildSystem(SYSTEM, userContext(habits, library)),
     output_config: { effort, format: betaZodOutputFormat(mealEstimateSchema(slugs, library.length > 0)) },
     messages: [{ role: "user", content }],
   });
@@ -260,10 +282,11 @@ const MY_FOOD_SYSTEM = `You fill in a personal food library entry: one food the 
 - All numbers are for exactly one unit. Read a visible nutrition label and convert from its basis (per serving, per 100 g, per package) to one unit; otherwise use typical food-composition or brand values.
 - food: a short generic name for grouping (lowercase, singular, no brand), and category: the closest allowed category.
 - For calcium and vitamin K, use the label when it lists them, else typical values (dairy, fortified foods, small-boned fish, leafy greens, natto).
+- When the user's habits are listed, use the ones about this food (for example how much they usually have at once) to choose the unit. A nutrition label's numbers beat a habit.
 - Give your single best estimate for every number; never leave fields empty.`;
 
 /** A draft "My foods" entry (not saved) from photos and/or the user's name or description of the food. */
-export async function estimateMyFood(env: Env, input: { images: Photo[]; name?: string; description?: string }, opts: EstimateOptions = {}): Promise<MyFoodDraft> {
+export async function estimateMyFood(env: Env, input: { images: Photo[]; name?: string; description?: string; userId?: string }, opts: EstimateOptions = {}): Promise<MyFoodDraft> {
   const { images, name, description } = input;
   if (images.length > MAX_PHOTOS) throw new Error(`At most ${MAX_PHOTOS} photos`);
   if (!images.length && !name && !description) throw new Error("Need a photo, a name or a description");
@@ -282,13 +305,13 @@ export async function estimateMyFood(env: Env, input: { images: Photo[]; name?: 
   lines.push(images.length ? "Fill in the library entry for the food in the photo(s)." : "Fill in the library entry for this food.");
   content.push({ type: "text", text: lines.join("\n\n") });
 
-  const slugs = (await loadCategories(env)).map((c) => c.slug);
+  const [slugs, habits] = await Promise.all([loadCategories(env).then((cs) => cs.map((c) => c.slug)), input.userId ? listHabits(env, input.userId) : []]);
   const { effort = "medium", ...clientOpts } = opts;
   const response = await client(env, clientOpts).beta.messages.parse({
     ...fallback(),
     model: model(env),
     max_tokens: 8000,
-    system: MY_FOOD_SYSTEM,
+    system: buildSystem(MY_FOOD_SYSTEM, userContext(habits)),
     output_config: { effort, format: betaZodOutputFormat(MyFoodEstimate.extend({ category: categoryEnum(slugs) })) },
     messages: [{ role: "user", content }],
   });
