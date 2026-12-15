@@ -1,7 +1,7 @@
 import { type Context, Hono } from "hono";
 import type { Env, User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
-import { isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
+import { estimateMyFood, isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
 import { deleteMeal, editItem, listMeals, parseItemEdit, toApi, toBase64 } from "./meals";
 import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { handleDiscord } from "./discord/handler";
@@ -221,6 +221,20 @@ const saveFood = async (c: Context<Ctx>, id?: string) => {
     throw e;
   }
 };
+// Draft entry from photos (food, package or nutrition label) and/or a name and description. Nothing is saved; photos aren't kept.
+app.post("/api/my-foods/estimate", async (c) => {
+  try {
+    const form = await c.req.formData();
+    const text = (k: string) => ((form.get(k) as string | null) ?? "").trim().slice(0, 1000) || undefined;
+    const images = await formPhotos(form);
+    const name = text("name"), description = text("description");
+    if (!images.length && !name && !description) throw new InputError("Add a photo, a name or a description first");
+    return c.json(await estimateMyFood(c.env, { images, name, description }));
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+});
 app.post("/api/my-foods", (c) => saveFood(c));
 app.put("/api/my-foods/:id", (c) => saveFood(c, c.req.param("id")));
 app.delete("/api/my-foods/:id", async (c) => {

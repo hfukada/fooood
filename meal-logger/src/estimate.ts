@@ -245,3 +245,56 @@ Items (JSON): ${JSON.stringify(meal.items.map(({ name, portion, calories, protei
   if (parsed.items.length !== meal.items.length) throw new Error(`Got details for ${parsed.items.length} items, expected ${meal.items.length}`);
   return parsed.items.map((d) => ({ ...d, food: d.food.trim().toLowerCase(), fiber_g: r1(d.fiber_g), calcium_mg: r0(d.calcium_mg), vitamin_k_mcg: r0(d.vitamin_k_mcg) }));
 }
+
+const MyFoodEstimate = ItemBase.omit({ portion: true }).extend({
+  unit: z.string().describe("What one unit is, e.g. '1 slice (6-slice loaf)', '1 pack (110 g)', '100 g'"),
+  aliases: z.string().describe("Comma-separated other names the user might use for it in a note, e.g. 'toast, shokupan'; empty string if none"),
+  notes: z.string().describe("One sentence on where the numbers come from (label, typical values) and any assumption"),
+});
+export type MyFoodDraft = Omit<z.infer<typeof MyFoodEstimate>, "category"> & { category: string; model: string };
+
+const MY_FOOD_SYSTEM = `You fill in a personal food library entry: one food the user eats often, with nutrition per unit. You get photos (the food, its package or its nutrition label) and/or the user's name or description for it.
+
+- name: a short display name the user will recognize; keep the user's name if they gave one.
+- unit: one natural unit for this food: a piece, slice, pack, bottle or serving as sold, with its weight in parentheses when known, e.g. "1 pack (110 g)". Use "100 g" only for foods that are weighed rather than counted. If the user's description says what a unit is, use that.
+- All numbers are for exactly one unit. Read a visible nutrition label and convert from its basis (per serving, per 100 g, per package) to one unit; otherwise use typical food-composition or brand values.
+- food: a short generic name for grouping (lowercase, singular, no brand), and category: the closest allowed category.
+- For calcium and vitamin K, use the label when it lists them, else typical values (dairy, fortified foods, small-boned fish, leafy greens, natto).
+- Give your single best estimate for every number; never leave fields empty.`;
+
+/** A draft "My foods" entry (not saved) from photos and/or the user's name or description of the food. */
+export async function estimateMyFood(env: Env, input: { images: Photo[]; name?: string; description?: string }, opts: EstimateOptions = {}): Promise<MyFoodDraft> {
+  const { images, name, description } = input;
+  if (images.length > MAX_PHOTOS) throw new Error(`At most ${MAX_PHOTOS} photos`);
+  if (!images.length && !name && !description) throw new Error("Need a photo, a name or a description");
+  if (env.MOCK_ESTIMATE === "1") {
+    return { name: name || "Salad chicken", aliases: "", unit: "1 pack (110 g)", food: "chicken breast", category: "meat", calories: 121, protein_g: 26,
+      carbs_g: 0.5, fat_g: 1.7, fiber_g: 0, calcium_mg: 6, vitamin_k_mcg: 0, notes: `Mock estimate from ${images.length} photo(s).`, model: "mock" };
+  }
+  const content: Anthropic.Beta.BetaContentBlockParam[] = [];
+  images.forEach((img, i) => {
+    if (images.length > 1) content.push({ type: "text", text: `Photo ${i + 1}:` });
+    content.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.base64 } });
+  });
+  const lines: string[] = [];
+  if (name) lines.push(`User's name for this food: ${name}`);
+  if (description) lines.push(`User's description: ${description}`);
+  lines.push(images.length ? "Fill in the library entry for the food in the photo(s)." : "Fill in the library entry for this food.");
+  content.push({ type: "text", text: lines.join("\n\n") });
+
+  const slugs = (await loadCategories(env)).map((c) => c.slug);
+  const { effort = "medium", ...clientOpts } = opts;
+  const response = await client(env, clientOpts).beta.messages.parse({
+    ...fallback(),
+    model: model(env),
+    max_tokens: 8000,
+    system: MY_FOOD_SYSTEM,
+    output_config: { effort, format: betaZodOutputFormat(MyFoodEstimate.extend({ category: categoryEnum(slugs) })) },
+    messages: [{ role: "user", content }],
+  });
+  if (response.stop_reason === "refusal") throw new Error("The model declined to estimate this food");
+  if (response.stop_reason === "max_tokens") throw new Error("The estimate was cut off. Try a shorter description.");
+  const p = response.parsed_output;
+  if (!p) throw new Error(`Could not parse estimate (stop_reason: ${response.stop_reason})`);
+  return { ...roundAll(p), name: name || p.name.trim(), food: p.food.trim().toLowerCase() || p.name.trim().toLowerCase(), model: response.model };
+}

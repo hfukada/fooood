@@ -115,3 +115,25 @@ describe("/api/my-foods", () => {
     expect((await req(`/api/meals/${meal.id}/items/99`, json("PUT", { name: "x", portion: "", units: 1, library: "drop" }))).status).toBe(404);
   });
 });
+
+describe("/api/my-foods/estimate", () => {
+  const form = (fields: Record<string, string | Blob>) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+    return { method: "POST", body: fd };
+  };
+  it("drafts an entry from a photo and name without saving it", async () => {
+    const before = (await (await req("/api/my-foods")).json<{ foods: MyFood[] }>()).foods.length;
+    const photo = new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: "image/jpeg" });
+    const res = await req("/api/my-foods/estimate", form({ photo, name: "Lawson salad chicken", description: "1 pack" }));
+    expect(res.status).toBe(200);
+    const d = await res.json<MyFood & { notes: string }>();
+    expect(d).toMatchObject({ name: "Lawson salad chicken", unit: "1 pack (110 g)", category: "meat" });
+    expect(d.notes).toMatch(/1 photo/);
+    expect((await (await req("/api/my-foods")).json<{ foods: MyFood[] }>()).foods.length).toBe(before);
+  });
+  it("rejects an empty request and non-images", async () => {
+    expect((await req("/api/my-foods/estimate", form({ description: " " }))).status).toBe(400);
+    expect((await req("/api/my-foods/estimate", form({ photo: new Blob(["x"], { type: "text/plain" }) }))).status).toBe(400);
+  });
+});

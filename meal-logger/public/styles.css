@@ -277,3 +277,6 @@ dialog label.check input { width: auto; margin: 0; }
 .proj-notes ul { margin: 6px 0; padding-left: 18px; }
 .proj-notes li { margin: 3px 0; }
 .proj-notes p { margin: 8px 0 0; }
+.mf-fill { display: grid; gap: 8px; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 12px; }
+.mf-fill legend { padding: 0 4px; font-size: .85rem; color: var(--muted); }
+.mf-fill #mfFillBtn { justify-self: end; }

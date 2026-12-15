@@ -1229,6 +1229,7 @@ async function openMyFood(f, { id = null, hint = "", onSaved = null } = {}) {
   for (const k of ["name", "unit", "aliases", "food", "category"]) form.elements.namedItem(k).value = f?.[k] ?? ""; // namedItem: form.name is the form's own name
   if (!form.category.value) form.category.value = "other";
   for (const k of NUMERIC) form[k].value = f?.[k] == null ? "" : r1(f[k]);
+  $("mfDesc").value = ""; mfTray.clear();
   $("mfTitle").textContent = id ? "Edit food" : "Add food";
   $("mfDelete").hidden = !id;
   setMfForm(hint);
@@ -1236,6 +1237,28 @@ async function openMyFood(f, { id = null, hint = "", onSaved = null } = {}) {
 }
 
 $("mfAdd").onclick = () => openMyFood(null);
+
+// Photos and/or a description (plus the name, if typed) -> Claude's draft of the entry, filled into the form for review. Nothing is saved yet.
+const mfTray = photoTray($("mfPhotoInput"), $("mfThumbs"), (n, msg) => {
+  $("mfPhotoHint").textContent = n ? "📷 Add another photo" : "📷 Photo of the food, package or label";
+  if (msg) setMfForm(msg, true);
+});
+$("mfFillBtn").onclick = async () => {
+  const form = $("mfForm"), name = form.elements.namedItem("name").value.trim(), description = $("mfDesc").value.trim();
+  if (!mfTray.count && !name && !description) { setMfForm("Add a photo, a name or a description first.", true); return; }
+  const fd = new FormData();
+  mfTray.appendTo(fd);
+  if (name) fd.append("name", name);
+  if (description) fd.append("description", description);
+  $("mfFillBtn").disabled = true; setMfForm("Asking Claude… this takes a few seconds.");
+  try {
+    const d = await api("/api/my-foods/estimate", { method: "POST", body: fd });
+    for (const k of ["name", "unit", "aliases", "food", "category"]) if (d[k] != null) form.elements.namedItem(k).value = d[k];
+    for (const k of NUMERIC) form[k].value = r1(d[k]);
+    setMfForm(`${d.notes ? d.notes + " " : ""}Check the numbers, then Save.`);
+  } catch (err) { setMfForm(err.message, true); }
+  finally { $("mfFillBtn").disabled = false; }
+};
 $("mfForm").onsubmit = async (e) => {
   if (e.submitter?.value !== "save") return;
   e.preventDefault();

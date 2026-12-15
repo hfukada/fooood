@@ -209,6 +209,16 @@
   <dialog id="mfDialog">
     <form method="dialog" id="mfForm">
       <h2 id="mfTitle">Add food</h2>
+      <fieldset class="mf-fill">
+        <legend>Fill in from a photo or description</legend>
+        <div id="mfThumbs" class="thumbs" hidden></div>
+        <label class="photo-pick compact" id="mfPhotoPick">
+          <input id="mfPhotoInput" type="file" accept="image/*" multiple hidden />
+          <span id="mfPhotoHint">📷 Photo of the food, package or label</span>
+        </label>
+        <textarea id="mfDesc" rows="2" maxlength="1000" placeholder="Optional: &quot;Lawson salad chicken, 1 pack&quot;, &quot;homemade onigiri, salmon&quot;…"></textarea>
+        <button type="button" id="mfFillBtn" class="small">Fill in with Claude</button>
+      </fieldset>
       <label>Name <input name="name" required maxlength="200" placeholder="Shokupan toast" /></label>
       <label>One unit is <input name="unit" required maxlength="200" placeholder="1 slice (6-slice loaf)" /></label>
       <label>Other names <input name="aliases" maxlength="200" placeholder="toast, shokupan (comma-separated)" /></label>
