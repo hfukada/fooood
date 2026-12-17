@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { tz } from "../env";
 import { estimateMeal, MAX_PHOTOS } from "../estimate";
 import { insertMeal, listMeals, toBase64, totals } from "../meals";
+import { trySavePhotos } from "../photos";
 import { BOT_LLM, chat } from "./chat";
 import { appendChat, clearChat } from "./history";
 import { resolveUser } from "./users";
@@ -81,15 +82,16 @@ export async function handleDiscord(request: Request, env: Env, ctx: Pick<Execut
 
 export async function logMeal(env: Env, userId: string, atts: Attachment[], note: string | null): Promise<string> {
   const zone = tz(env);
-  // Photos are used for the estimate only, not stored.
-  const images: DownloadedImage[] = await Promise.all(atts.map(downloadImage));
+  const downloaded: DownloadedImage[] = await Promise.all(atts.map(downloadImage));
+  const images = downloaded.map((i) => ({ base64: toBase64(i.bytes), mediaType: i.mediaType }));
   const now = new Date();
   const est = await estimateMeal(env, {
-    images: images.map((i) => ({ base64: toBase64(i.bytes), mediaType: i.mediaType })), note: note ?? undefined,
+    images, note: note ?? undefined,
     nowLocal: `${localDate(now, zone)} ${localDateTime(now, zone)}`, userId,
   }, BOT_LLM);
   const eatenAt = (est.eaten_at_local && parseLocalDateTime(est.eaten_at_local, zone)) || now;
   const meal = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: eatenAt.toISOString(), note, source: "discord" }, est, "logged from Discord");
+  await trySavePhotos(env, userId, meal.id, images);
   const { start, end } = localDayRange(localDate(eatenAt, zone), localDate(eatenAt, zone), zone);
   const day = totals(await listMeals(env, userId, start, end));
   const items = est.items.slice(0, 8).map((it) => `• ${it.name} (${it.portion}): ${macroLine({ calories: it.calories, protein_g: it.protein_g, carbs_g: it.carbs_g, fat_g: it.fat_g })}`).join("\n");

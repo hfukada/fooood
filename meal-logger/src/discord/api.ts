@@ -17,8 +17,9 @@ export function truncate(s: string): string {
   return s.length <= MAX_LEN ? s : s.slice(0, MAX_LEN - 1) + "…";
 }
 
-// Claude gains nothing past ~1568 px on the long edge.
-const TARGET_EDGE = 1568;
+// Claude scales photos to about 1.15 megapixels, so 1200 px on the long edge loses nothing, and the copy is small
+// enough to keep for display (src/photos.ts). Same size the web app sends.
+const TARGET_EDGE = 1200;
 
 export interface DownloadedImage { bytes: ArrayBuffer; mediaType: ImageType }
 

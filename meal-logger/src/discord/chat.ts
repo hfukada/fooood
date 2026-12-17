@@ -17,7 +17,7 @@ import { appendChat, loadChat } from "./history";
 export const BOT_LLM: EstimateOptions = { effort: "low", timeout: 25_000, maxRetries: 0 };
 
 const SYSTEM = `You are a friendly nutrition assistant inside Discord for a small household meal tracker.
-Users log meals by photo or text; estimates were made by an AI and are often off. Photos are not kept after logging. Your job is to answer questions about what they ate and fix the numbers when they tell you something is wrong.
+Users log meals by photo or text; estimates were made by an AI and are often off. You can't see their photos. Your job is to answer questions about what they ate and fix the numbers when they tell you something is wrong.
 
 Rules:
 - Use the tools to look up meals before answering questions about them. Never invent meal ids.

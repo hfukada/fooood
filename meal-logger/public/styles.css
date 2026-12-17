@@ -290,3 +290,12 @@ dialog label.check input { width: auto; margin: 0; }
 .habit-list li button { border: 0; background: none; color: var(--muted); }
 .habit-add { display: flex; gap: 8px; margin-top: 8px; }
 .habit-add input { flex: 1; min-width: 0; padding: 6px 8px; font-size: .9rem; }
+
+/* Meal photos: a thumbnail in the card head, a strip in the body, and a full-size viewer. */
+.meal-thumb { width: 44px; height: 44px; flex: none; object-fit: cover; border-radius: 8px; background: var(--line); }
+.meal-photos { display: flex; gap: 6px; overflow-x: auto; margin: 0 0 8px; }
+.meal-photos img { height: 120px; max-width: 70%; flex: none; object-fit: cover; border-radius: 8px; cursor: zoom-in; }
+dialog.photo-view { width: auto; max-width: 96vw; padding: 0; background: #000; border: 0; }
+dialog.photo-view form { display: block; }
+dialog.photo-view .photo-close { display: block; padding: 0; border: 0; border-radius: 0; background: none; cursor: zoom-out; }
+dialog.photo-view img { display: block; max-width: 96vw; max-height: 90vh; object-fit: contain; }

@@ -327,6 +327,21 @@ function mealCard(m) {
   el.querySelector(".meal-kcal").textContent = `${r(m.calories)} kcal`;
   el.querySelector(".meal-note").textContent = m.note ? `“${m.note}”` : "";
 
+  // Photos are kept for a week (src/photos.ts): the first one in the head, all of them in the body; tap to enlarge.
+  const photos = m.photos ?? [];
+  if (photos.length) {
+    const thumb = el.querySelector(".meal-thumb");
+    thumb.src = photoUrl(photos[0]); thumb.hidden = false;
+    const strip = el.querySelector(".meal-photos");
+    strip.replaceChildren(...photos.map((id, i) => {
+      const img = Object.assign(new Image(), { src: photoUrl(id), alt: `Photo ${i + 1} of ${m.title || "this meal"}`, loading: "lazy", tabIndex: 0 });
+      img.onclick = () => showPhoto(id);
+      img.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showPhoto(id); } };
+      return img;
+    }));
+    strip.hidden = false;
+  }
+
   const tbody = el.querySelector("tbody");
   (m.items || []).forEach((i, index) => {
     const tr = document.createElement("tr");
@@ -412,6 +427,12 @@ function mealCard(m) {
   return el;
 }
 
+const photoUrl = (id) => `/api/photos/${encodeURIComponent(id)}`;
+function showPhoto(id) {
+  $("photoView").src = photoUrl(id);
+  openDialog($("photoDialog"));
+}
+
 /** Saves a new eaten_at; the card moves to its new day if that day is loaded, else drops out of the feed. */
 async function moveMeal(m, when) {
   const updated = await api(`/api/meals/${m.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ eaten_at: when.toISOString() }) });
@@ -433,8 +454,9 @@ function replaceMeal(updated, open, msg) {
 }
 
 // ---------- Logging ----------
-// Resize in the browser so uploads are fast and stay well under Claude's 5 MB image limit.
-async function resizeImage(file, maxSide = 1568, quality = 0.85) {
+// Resize in the browser so uploads are fast and small enough to keep (~150 KB, see src/photos.ts). Claude scales
+// photos to about 1.15 megapixels anyway, so 1200 px on the long edge costs no accuracy. JPEG, since Safari can't encode WebP.
+async function resizeImage(file, maxSide = 1200, quality = 0.75) {
   const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" }).catch(() => null);
   if (!bitmap) return file; // e.g. HEIC on browsers that can't decode it; server will reject non-JPEG/PNG/WebP/GIF
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));

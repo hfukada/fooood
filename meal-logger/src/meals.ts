@@ -108,6 +108,7 @@ export async function deleteMeal(env: Env, userId: string, mealId: string, o: { 
   const before = await getMeal(env, userId, mealId);
   if (!before) return null;
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM meal_photos WHERE meal_id = ? AND user_id = ?").bind(mealId, userId),
     env.DB.prepare("DELETE FROM meals WHERE id = ? AND user_id = ?").bind(mealId, userId),
     logEdit(env, mealId, userId, "delete", before, null, o.reason, o.source),
   ]);

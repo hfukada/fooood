@@ -202,6 +202,12 @@
     </form>
   </dialog>
 
+  <dialog id="photoDialog" class="photo-view">
+    <form method="dialog">
+      <button class="photo-close" aria-label="Close photo"><img id="photoView" alt="Meal photo" /></button>
+    </form>
+  </dialog>
+
   <dialog id="calDialog">
     <form method="dialog" class="cal">
       <div class="cal-head">
@@ -320,6 +326,7 @@
   <template id="mealTpl">
     <article class="card meal">
       <button class="meal-head" type="button">
+        <img class="meal-thumb" alt="" loading="lazy" hidden />
         <div class="meal-main">
           <div class="meal-title"></div>
           <div class="meal-sub"></div>
@@ -327,6 +334,7 @@
         <div class="meal-kcal"></div>
       </button>
       <div class="meal-body" hidden>
+        <div class="meal-photos" hidden></div>
         <p class="meal-note muted"></p>
         <form class="retime">
           <span class="muted">Eaten</span>

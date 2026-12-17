@@ -2,13 +2,14 @@ import { type Context, Hono } from "hono";
 import type { Env, User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
 import { estimateMyFood, isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
-import { deleteMeal, editItem, listMeals, parseItemEdit, toApi, toBase64 } from "./meals";
+import { deleteMeal, editItem, listMeals, type MealRow, parseItemEdit, toApi, toBase64 } from "./meals";
 import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
 import { deleteMyFood, listMyFoods, parseMyFood, saveMyFood } from "./myfoods";
 import { addHabit, deleteHabit, listHabits } from "./habits";
+import { getPhoto, PHOTO_DAYS, photoIds, purgeOldPhotos } from "./photos";
 import { oauthProvider, oauthRoutes } from "./oauth";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
@@ -72,7 +73,7 @@ app.get("/api/meals", async (c) => {
   const to = c.req.query("to");
   if (!from || !to) return c.json({ error: "from and to are required" }, 400);
   const limit = Math.min(500, Math.max(1, Math.trunc(Number(c.req.query("limit"))) || 500)); // oldest first, so limit=1 is the earliest meal
-  return c.json((await listMeals(c.env, c.get("user").id, from, to, limit)).map(toApi));
+  return c.json(await withPhotos(c.env, c.get("user").id, await listMeals(c.env, c.get("user").id, from, to, limit)));
 });
 
 // Daily totals for charts/history: groups by local date using the client's UTC offset in minutes.
@@ -123,6 +124,20 @@ app.get("/api/explore", async (c) => {
   });
 });
 
+/** Meals as the front end sees them, each with `photos`: ids for /api/photos/:id, oldest first. */
+async function withPhotos(env: Env, userId: string, rows: MealRow[]) {
+  const ids = await photoIds(env, userId, rows.map((r) => r.id));
+  return rows.map((r) => ({ ...toApi(r), photos: ids.get(r.id) ?? [] }));
+}
+const mealApi = async (env: Env, userId: string, row: MealRow) => (await withPhotos(env, userId, [row]))[0];
+
+// A stored meal photo. Ids are random and never reused, so the browser may cache it for as long as it is kept.
+app.get("/api/photos/:id", async (c) => {
+  const p = await getPhoto(c.env, c.get("user").id, c.req.param("id"));
+  if (!p) return c.json({ error: "Not found" }, 404);
+  return c.body(p.data, 200, { "Content-Type": p.mime, "Cache-Control": `private, max-age=${PHOTO_DAYS * 86400}, immutable` });
+});
+
 /** Every "photo" field of a multipart form. Throws InputError. */
 async function formPhotos(form: FormData): Promise<Photo[]> {
   const files = form.getAll("photo").filter((p): p is File => typeof p !== "string" && p.size > 0);
@@ -134,7 +149,7 @@ async function formPhotos(form: FormData): Promise<Photo[]> {
   }));
 }
 
-// Log a meal: photos and/or note -> Claude estimate -> saved row. Photos are used for the estimate only, not stored.
+// Log a meal: photos and/or note -> Claude estimate -> saved row. Photos are kept for PHOTO_DAYS for display.
 app.post("/api/meals", async (c) => {
   const user = c.get("user");
   const form = await c.req.formData();
@@ -143,7 +158,7 @@ app.post("/api/meals", async (c) => {
   try {
     const images = await formPhotos(form);
     const { row, notes } = await logMeal(c.env, user.id, { images, note, eatenAt, source: "web" });
-    return c.json({ ...toApi(row), notes }, 201);
+    return c.json({ ...(await mealApi(c.env, user.id, row)), notes }, 201);
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
@@ -152,7 +167,7 @@ app.post("/api/meals", async (c) => {
 
 // Ask Claude to revise a meal from a plain-language correction ("half portion", "no rice, add an egg") and/or photos of
 // more food from the same meal, which are added to it. JSON {correction}, or multipart with correction and photo fields.
-// Works from the previous estimate and note; earlier photos aren't kept.
+// Works from the previous estimate and note; earlier photos aren't sent again.
 app.post("/api/meals/:id/revise", async (c) => {
   try {
     let correction = "", images: Photo[] = [];
@@ -165,7 +180,7 @@ app.post("/api/meals/:id/revise", async (c) => {
     }
     const r = await reviseMeal(c.env, c.get("user").id, c.req.param("id"), correction, "web", images);
     if (!r) return c.json({ error: "Not found" }, 404);
-    return c.json({ ...toApi(r.row), notes: r.notes });
+    return c.json({ ...(await mealApi(c.env, c.get("user").id, r.row)), notes: r.notes });
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
@@ -177,7 +192,7 @@ app.patch("/api/meals/:id", async (c) => {
   try {
     const row = await patchMeal(c.env, c.get("user").id, c.req.param("id"), await c.req.json(), "web");
     if (!row) return c.json({ error: "Not found" }, 404);
-    return c.json(toApi(row));
+    return c.json(await mealApi(c.env, c.get("user").id, row));
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
@@ -191,7 +206,7 @@ app.put("/api/meals/:id/items/:index", async (c) => {
     const slugs = (await loadCategories(c.env)).map((x) => x.slug);
     const r = await editItem(c.env, c.get("user").id, c.req.param("id"), Number(c.req.param("index")), edit, slugs, "web");
     if (!r) return c.json({ error: "Not found" }, 404);
-    return c.json({ ...toApi(r.row), my_food: r.saved });
+    return c.json({ ...(await mealApi(c.env, c.get("user").id, r.row)), my_food: r.saved });
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
@@ -267,4 +282,8 @@ export { app };
 // OAuthProvider serves /mcp (bearer token required), OAuth discovery, registration and tokens; everything else goes to app.
 export default {
   fetch: (req: Request, env: Env, ctx: ExecutionContext) => oauthProvider(env, app).fetch(req, env, ctx),
+  // Daily (wrangler.jsonc triggers): drop meal photos older than PHOTO_DAYS.
+  scheduled: async (_event: ScheduledController, env: Env) => {
+    console.log(`purged ${await purgeOldPhotos(env)} old meal photos`);
+  },
 } satisfies ExportedHandler<Env>;

@@ -3,12 +3,13 @@ import type { Env, User } from "./env";
 import { estimateMeal, MAX_PHOTOS, type Photo } from "./estimate";
 import { type Goals, InputError, NUTRIENTS, type Profile } from "./goals";
 import { applyEstimate, type Editable, getMeal, insertMeal, type MealRow, rowToEstimate, type Source, updateMeal } from "./meals";
+import { trySavePhotos } from "./photos";
 
 const checkCount = (images: Photo[]) => {
   if (images.length > MAX_PHOTOS) throw new InputError(`At most ${MAX_PHOTOS} photos at a time`);
 };
 
-/** Photos and/or note -> Claude estimate -> saved row. Photos are used for the estimate only, not stored. */
+/** Photos and/or note -> Claude estimate -> saved row. Photos are also kept for display (see src/photos.ts). */
 export async function logMeal(
   env: Env, userId: string,
   m: { images?: Photo[]; note: string | null; eatenAt: string; source: Source },
@@ -18,12 +19,13 @@ export async function logMeal(
   checkCount(images);
   const estimate = await estimateMeal(env, { images, note: m.note ?? undefined, userId });
   const row = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: m.eatenAt, note: m.note, source: m.source }, estimate, `logged from ${m.source}`);
+  await trySavePhotos(env, userId, row.id, images);
   return { row, notes: estimate.notes };
 }
 
 /**
  * Re-estimates a meal from its previous estimate and note, plus a plain-language correction and/or photos of more food
- * from the same meal (which are added to it). Null when not found.
+ * from the same meal (which are added to it and kept with its photos). Null when not found.
  */
 export async function reviseMeal(env: Env, userId: string, mealId: string, correction: string, source: Source, images: Photo[] = []) {
   const said = correction.trim();
@@ -34,6 +36,7 @@ export async function reviseMeal(env: Env, userId: string, mealId: string, corre
   const estimate = await estimateMeal(env, { note: meal.note ?? undefined, previous: rowToEstimate(meal), correction: said || undefined, images, userId });
   const reason = [images.length && `added ${images.length} photo${images.length > 1 ? "s" : ""}`, said && `revise: ${said}`].filter(Boolean).join("; ");
   const row = await applyEstimate(env, userId, meal.id, estimate, { reason, source });
+  if (row) await trySavePhotos(env, userId, meal.id, images);
   return row && { row, notes: estimate.notes };
 }
 
