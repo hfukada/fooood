@@ -48,6 +48,29 @@ export async function listMeals(env: Env, userId: string, from: string, to: stri
   return results;
 }
 
+/**
+ * Meals to copy, the latest of each distinct title: first everything from the last `recentDays` days (leftovers, repeats)
+ * at any time, newest first; then older meals from the last `days` days eaten between fromHour and toHour local time
+ * (toHour may wrap past midnight), newest first. offsetMin: minutes the user's zone is ahead of UTC.
+ */
+export async function recentMealsAt(
+  env: Env, userId: string,
+  o: { fromHour: number; toHour: number; offsetMin: number; limit?: number; days?: number; recentDays?: number },
+): Promise<MealRow[]> {
+  const ago = (d: number) => new Date(Date.now() - d * 864e5).toISOString();
+  const since = ago(o.days ?? 90), recent = ago(o.recentDays ?? 3);
+  const hour = "CAST(strftime('%H', eaten_at, ? || ' minutes') AS INTEGER)";
+  const inSlot = o.fromHour <= o.toHour ? `${hour} >= ? AND ${hour} < ?` : `(${hour} >= ? OR ${hour} < ?)`;
+  const off = String(o.offsetMin);
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (
+       SELECT *, ROW_NUMBER() OVER (PARTITION BY lower(trim(coalesce(title, ''))) ORDER BY eaten_at DESC) AS rn
+       FROM meals WHERE user_id = ? AND eaten_at >= ? AND (eaten_at >= ? OR ${inSlot})
+     ) WHERE rn = 1 ORDER BY eaten_at < ?, eaten_at DESC LIMIT ?`,
+  ).bind(userId, since, recent, off, o.fromHour, off, o.toHour, recent, o.limit ?? 10).all<MealRow & { rn?: number }>();
+  return results.map(({ rn: _, ...m }) => m);
+}
+
 export async function insertMeal(
   env: Env,
   m: { id: string; userId: string; eatenAt: string; note: string | null; source: Source },

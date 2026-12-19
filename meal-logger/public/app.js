@@ -522,24 +522,58 @@ $("logForm").onsubmit = async (e) => {
   if (when) fd.append("eaten_at", new Date(when).toISOString());
   $("logBtn").disabled = true; setLog("Estimating with Claude… this takes a few seconds.");
   try {
-    const meal = await api("/api/meals", { method: "POST", body: fd });
-    resetForm();
-    $("logDialog").close();
-    if (view !== "feed") showView("feed");
-    // Show it now if its day is already loaded; older days pick it up when scrolled to.
-    if (feed.from && new Date(meal.eaten_at) >= feed.from) {
-      state.meals.push({ ...meal, notes: undefined });
-      renderDay(startOfDay(new Date(meal.eaten_at)));
-      // Point at the new card; Claude's notes (if any) show in its status line.
-      const card = document.querySelector(`.meal[data-id="${meal.id}"]`);
-      if (card && meal.notes) { card.querySelector(".meal-body").hidden = false; card.querySelector(".meal-status").textContent = meal.notes; }
-      card?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
+    showLogged(await api("/api/meals", { method: "POST", body: fd }));
   } catch (err) { setLog(err.message, true); }
   finally { $("logBtn").disabled = false; }
 };
+/** After a meal is logged or copied: close the dialog and show the new card in the feed. */
+function showLogged(meal) {
+  resetForm();
+  $("logDialog").close();
+  if (view !== "feed") showView("feed");
+  // Show it now if its day is already loaded; older days pick it up when scrolled to.
+  if (feed.from && new Date(meal.eaten_at) >= feed.from) {
+    state.meals.push({ ...meal, notes: undefined });
+    renderDay(startOfDay(new Date(meal.eaten_at)));
+    // Point at the new card; Claude's notes (if any) show in its status line.
+    const card = document.querySelector(`.meal[data-id="${meal.id}"]`);
+    if (card && meal.notes) { card.querySelector(".meal-body").hidden = false; card.querySelector(".meal-status").textContent = meal.notes; }
+    card?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+}
+
+// Copy a recent meal: the last 3 days' meals (leftovers), then older ones from the same time of day as the meal being added (now, or "Eaten at").
+const MEAL_TIMES = [["breakfast", 5, 11], ["lunch", 11, 16], ["dinner", 16, 22], ["late-night meal", 22, 5]]; // [name, from hour, to hour)
+const mealTimeAt = (d) => { const h = d.getHours(); return MEAL_TIMES.find(([, a, b]) => (a < b ? h >= a && h < b : h >= a || h < b)); };
+const logWhen = () => ($("eatenAt").value ? new Date($("eatenAt").value) : new Date());
+let recentSeq = 0;
+async function loadRecent() {
+  const at = logWhen(), [, from, to] = mealTimeAt(at), seq = ++recentSeq;
+  let meals = [];
+  try { meals = await api(`/api/meals/recent?from_hour=${from}&to_hour=${to}&tz_offset_min=${-at.getTimezoneOffset()}`); } catch {}
+  if (seq !== recentSeq) return; // "Eaten at" changed meanwhile
+  $("recentList").replaceChildren(...meals.map(recentRow));
+  $("recentBox").hidden = !meals.length;
+}
+function recentRow(m) {
+  const b = document.createElement("button");
+  b.type = "button"; b.className = "recent-meal";
+  b.innerHTML = (m.photos?.length ? `<img src="${photoUrl(m.photos[0])}" alt="" loading="lazy" />` : `<span class="recent-noimg"></span>`) +
+    `<span class="recent-title">${escapeHtml(m.title || "Meal")}<small>${dayLabel(startOfDay(new Date(m.eaten_at)))}, ${new Date(m.eaten_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}</small></span>` +
+    `<b>${r(m.calories)} kcal</b>`;
+  b.onclick = async () => {
+    const buttons = [...document.querySelectorAll(".recent-meal"), $("logBtn")];
+    buttons.forEach((x) => (x.disabled = true));
+    setLog(`Copying ${m.title || "meal"}…`);
+    try { showLogged(await jsonPost(`/api/meals/${m.id}/copy`, { eaten_at: logWhen().toISOString() })); }
+    catch (err) { setLog(err.message, true); }
+    finally { buttons.forEach((x) => (x.disabled = false)); }
+  };
+  return b;
+}
+$("eatenAt").addEventListener("change", loadRecent);
 function setLog(msg, err = false) { $("logStatus").textContent = msg; $("logStatus").classList.toggle("error", err); }
-$("addMeal").onclick = () => { setLog(""); openDialog($("logDialog")); };
+$("addMeal").onclick = () => { setLog(""); loadRecent(); openDialog($("logDialog")); };
 $("logCancel").onclick = () => $("logDialog").close();
 function resetForm() {
   logTray.clear(); $("noteInput").value = ""; $("eatenAt").value = "";

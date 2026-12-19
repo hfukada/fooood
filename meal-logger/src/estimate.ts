@@ -1,7 +1,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
-import { model, type Env } from "./env";
+import { model, type Env, tz } from "./env";
+import { localDateTime } from "./time";
 import { type Category, loadCategories } from "./foods";
 import { client, fallback, type ClientOptions } from "./llm";
 import { type Habit, listHabits } from "./habits";
@@ -80,8 +81,32 @@ export interface EstimateInput {
   correction?: string;
   /** User's local "now", so phrases like "lunch yesterday" resolve into eaten_at_local. */
   nowLocal?: string;
-  /** Whose "My foods" library and habits to use. Omit to estimate without them. */
+  /** Whose "My foods" library, habits and recent meals (for leftovers) to use. Omit to estimate without them. */
   userId?: string;
+  /** When the meal was eaten (ISO), if known: recent meals are the ones before it. Defaults to now. */
+  eatenAt?: string;
+}
+
+/** How far back to look for meals this one may be leftovers or a repeat of, and how many to send. */
+export const RECENT_DAYS = 3;
+const RECENT_LIMIT = 20;
+
+/** The user's meals in the RECENT_DAYS before `before`, oldest first, as the prompt lists them. */
+async function recentMeals(env: Env, userId: string, before: Date) {
+  const { results } = await env.DB.prepare(
+    `SELECT * FROM (SELECT eaten_at, title, items_json FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ?
+     ORDER BY eaten_at DESC LIMIT ?) ORDER BY eaten_at`,
+  ).bind(userId, new Date(before.getTime() - RECENT_DAYS * 864e5).toISOString(), before.toISOString(), RECENT_LIMIT)
+    .all<{ eaten_at: string; title: string | null; items_json: string | null }>();
+  const zone = tz(env);
+  return results.map((m) => ({
+    eaten: localDateTime(new Date(m.eaten_at), zone),
+    title: m.title ?? "",
+    items: (m.items_json ? (JSON.parse(m.items_json) as StoredItem[]) : []).map((i) => ({
+      name: i.name, food: i.food, category: i.category, portion: i.portion, calories: i.calories, protein_g: i.protein_g, carbs_g: i.carbs_g,
+      fat_g: i.fat_g, fiber_g: i.fiber_g, calcium_mg: i.calcium_mg, vitamin_k_mcg: i.vitamin_k_mcg,
+    })),
+  }));
 }
 
 export interface EstimateOptions extends ClientOptions {
@@ -105,6 +130,7 @@ Guidelines:
 - If something is not food or the image is unusable, return zeros with confidence "low" and say why in notes.
 - eaten_at_local: only when the note says when the meal was eaten and the current local time is given; otherwise an empty string.
 - When the user's own foods are listed, they are foods this user eats often, with exact per-unit values. Match an item to one when the note or photo names it (by name or alias) or it clearly looks like it (for example, sliced white bread when "Shokupan" is listed). For a match, set my_food_id and my_food_units (how many units, from the note, the photo or what the user usually has: 1 if unclear) and use units x the per-unit values; the user's values beat typical values. Otherwise set my_food_id to an empty string and my_food_units to 0.
+- When the user's recent meals are listed and this meal is leftovers or a repeat of one of them (the note says so, e.g. "leftover curry" or "same as yesterday's lunch", or the photo shows the same dish), base the items on that meal's items: the same names, foods and categories, and its nutrient values per gram or per unit, scaled to the amount in this photo or note. Use what this photo or note shows for the amount; when it doesn't say, assume the same amount as before. Say which meal you used in notes, briefly. Otherwise ignore the recent meals.
 - When the user's habits are listed, they say how this user usually eats, cooks and measures (for example "very little dressing" or "a spoonful of yogurt is 25 g"). Apply each habit to the items it concerns instead of typical values. What the photo or note clearly shows for this meal beats a habit, and a matched own food's per-unit values beat both. When a habit changed an estimate, say which in notes, briefly.`;
 
 /**
@@ -134,7 +160,13 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   if (!images.length && !input.note && !input.previous) {
     throw new Error("Need a photo, a note, or a previous estimate");
   }
-  const [library, habits] = input.userId ? await Promise.all([listMyFoods(env, input.userId), listHabits(env, input.userId)]) : [[], []];
+  const [library, habits, recent] = input.userId
+    ? await Promise.all([
+      listMyFoods(env, input.userId), listHabits(env, input.userId),
+      // A revision already has its meal's estimate; only new meals look for what they may be leftovers of.
+      input.previous ? [] : recentMeals(env, input.userId, input.eatenAt ? new Date(input.eatenAt) : new Date()),
+    ])
+    : [[], [], []];
   if (env.MOCK_ESTIMATE === "1") return mockEstimate(input, library);
   const { effort = "medium", ...clientOpts } = opts;
 
@@ -145,6 +177,7 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
   });
   const lines: string[] = [];
   if (input.nowLocal) lines.push(`Current local time: ${input.nowLocal}`);
+  if (recent.length) lines.push(`User's meals in the last ${RECENT_DAYS} days, oldest first, for leftovers and repeats (JSON): ${JSON.stringify(recent)}`);
   if (input.note) lines.push(`User's note about this meal: ${input.note}`);
   if (input.previous) lines.push(`Previous estimate (JSON): ${JSON.stringify(input.previous)}`);
   if (input.previous && images.length) lines.push(`The ${images.length > 1 ? `${images.length} photos show` : "photo shows"} more food from this meal: add it to the previous estimate.`);

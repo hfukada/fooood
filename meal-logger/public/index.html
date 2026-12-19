@@ -183,7 +183,12 @@
 
   <dialog id="logDialog" class="log">
     <form id="logForm">
-      <h2>Add meal</h2>
+      <div class="log-head">
+        <h2>Add meal</h2>
+        <button type="button" id="logCancel">Cancel</button>
+        <button id="logBtn" class="primary" type="submit">Log meal</button>
+      </div>
+      <p id="logStatus" class="status" role="status"></p>
       <div id="logThumbs" class="thumbs" hidden></div>
       <label class="photo-pick" id="photoPick">
         <input id="photoInput" type="file" accept="image/*" multiple hidden />
@@ -194,11 +199,10 @@
         <summary>Eaten at a different time?</summary>
         <input id="eatenAt" type="datetime-local" />
       </details>
-      <div class="row">
-        <button type="button" id="logCancel">Cancel</button>
-        <button id="logBtn" class="primary" type="submit">Log meal</button>
-      </div>
-      <p id="logStatus" class="status" role="status"></p>
+      <section id="recentBox" class="recent" hidden>
+        <h3 id="recentHead">Copy a recent meal</h3>
+        <div id="recentList" class="recent-list"></div>
+      </section>
     </form>
   </dialog>
 

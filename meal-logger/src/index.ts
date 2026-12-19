@@ -2,8 +2,8 @@ import { type Context, Hono } from "hono";
 import type { Env, User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
 import { estimateMyFood, isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
-import { deleteMeal, editItem, listMeals, type MealRow, parseItemEdit, toApi, toBase64 } from "./meals";
-import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
+import { deleteMeal, editItem, listMeals, type MealRow, parseItemEdit, recentMealsAt, toApi, toBase64 } from "./meals";
+import { copyMeal, logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
@@ -163,6 +163,29 @@ app.post("/api/meals", async (c) => {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
   }
+});
+
+// Meals to copy, the latest of each distinct title, at most 10: the last 3 days' meals at any time (leftovers), then older
+// ones (up to 90 days) eaten between from_hour and to_hour local time (to_hour may wrap past midnight), each newest first.
+// tz_offset_min: minutes the browser's zone is ahead of UTC.
+app.get("/api/meals/recent", async (c) => {
+  const num = (k: string) => Number(c.req.query(k));
+  const fromHour = num("from_hour"), toHour = num("to_hour"), offsetMin = num("tz_offset_min") || 0;
+  const hourOk = (h: number) => Number.isInteger(h) && h >= 0 && h <= 24;
+  if (!hourOk(fromHour) || !hourOk(toHour) || Math.abs(offsetMin) > 14 * 60) return c.json({ error: "from_hour, to_hour and tz_offset_min are required" }, 400);
+  const user = c.get("user");
+  return c.json(await withPhotos(c.env, user.id, await recentMealsAt(c.env, user.id, { fromHour, toHour, offsetMin })));
+});
+
+// Log a copy of a meal as it is (numbers and items; no Claude call, photos not copied). JSON {eaten_at?}, default now.
+app.post("/api/meals/:id/copy", async (c) => {
+  const b = await c.req.json<{ eaten_at?: string }>().catch(() => ({} as { eaten_at?: string }));
+  const eatenAt = b.eaten_at ?? new Date().toISOString();
+  if (Number.isNaN(Date.parse(eatenAt))) return c.json({ error: "eaten_at must be a date" }, 400);
+  const user = c.get("user");
+  const row = await copyMeal(c.env, user.id, c.req.param("id"), new Date(eatenAt).toISOString(), "web");
+  if (!row) return c.json({ error: "Not found" }, 404);
+  return c.json(await mealApi(c.env, user.id, row), 201);
 });
 
 // Ask Claude to revise a meal from a plain-language correction ("half portion", "no rice, add an egg") and/or photos of

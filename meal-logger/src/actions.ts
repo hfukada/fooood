@@ -1,6 +1,6 @@
 // Write actions shared by the web API (src/index.ts) and the MCP server (src/mcp.ts), so both change data the same way.
 import type { Env, User } from "./env";
-import { estimateMeal, MAX_PHOTOS, type Photo } from "./estimate";
+import { type EstimateResult, estimateMeal, MAX_PHOTOS, type Photo } from "./estimate";
 import { type Goals, InputError, NUTRIENTS, type Profile } from "./goals";
 import { applyEstimate, type Editable, getMeal, insertMeal, type MealRow, rowToEstimate, type Source, updateMeal } from "./meals";
 import { trySavePhotos } from "./photos";
@@ -17,10 +17,22 @@ export async function logMeal(
   const images = m.images ?? [];
   if (!images.length && !m.note) throw new InputError("Add a photo or a note");
   checkCount(images);
-  const estimate = await estimateMeal(env, { images, note: m.note ?? undefined, userId });
+  const estimate = await estimateMeal(env, { images, note: m.note ?? undefined, userId, eatenAt: m.eatenAt });
   const row = await insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt: m.eatenAt, note: m.note, source: m.source }, estimate, `logged from ${m.source}`);
   await trySavePhotos(env, userId, row.id, images);
   return { row, notes: estimate.notes };
+}
+
+/** Logs a copy of an existing meal at eatenAt, with its numbers and items as they are (no Claude call, no photos). Null when not found. */
+export async function copyMeal(env: Env, userId: string, mealId: string, eatenAt: string, source: Source) {
+  const m = await getMeal(env, userId, mealId);
+  if (!m) return null;
+  const e = {
+    title: m.title ?? "", calories: m.calories, protein_g: m.protein_g, carbs_g: m.carbs_g, fat_g: m.fat_g, fiber_g: m.fiber_g,
+    calcium_mg: m.calcium_mg, vitamin_k_mcg: m.vitamin_k_mcg, items: m.items_json ? JSON.parse(m.items_json) : [],
+    confidence: m.confidence, model: m.model ?? "copy",
+  } as unknown as EstimateResult;
+  return insertMeal(env, { id: crypto.randomUUID(), userId, eatenAt, note: m.note, source }, e, `copied from ${m.id}`);
 }
 
 /**

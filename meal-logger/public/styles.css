@@ -56,8 +56,11 @@ details.summary[open] .count::after { content: " ▴"; }
 .fill.over { opacity: .65; }
 
 /* Log form */
-.log form { display: grid; gap: 10px; }
-.log .row { margin-top: 0; }
+.log form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.log-head { display: flex; align-items: center; gap: 8px; }
+.log-head h2 { flex: 1; min-width: 0; margin: 0; white-space: nowrap; }
+.log-head button { padding: 8px 12px; white-space: nowrap; }
+.log .status:empty { display: none; }
 dialog .photo-pick { font-size: 1rem; }
 .photo-pick { display: grid; place-items: center; min-height: 120px; border: 2px dashed var(--line); border-radius: 12px; cursor: pointer; overflow: hidden; color: var(--muted); }
 .photo-pick.compact { min-height: 48px; }
@@ -68,6 +71,13 @@ dialog .photo-pick { font-size: 1rem; }
                 background: rgb(0 0 0 / .6); color: #fff; line-height: 1; }
 .when summary { color: var(--muted); font-size: .9rem; cursor: pointer; }
 .when input { margin-top: 6px; }
+.recent h3 { margin: 4px 0 6px; font-size: .9rem; font-weight: 600; color: var(--muted); }
+.recent-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.recent-meal { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 4px 8px 4px 4px; text-align: left; }
+.recent-meal img, .recent-noimg { width: 36px; height: 36px; flex: none; object-fit: cover; border-radius: 6px; background: var(--line); }
+.recent-title { flex: 1; min-width: 0; font-size: .85rem; line-height: 1.25; overflow-wrap: anywhere; }
+.recent-title small { display: block; color: var(--muted); font-size: .75rem; }
+.recent-meal b { font-size: .85rem; font-weight: 600; white-space: nowrap; }
 
 /* Meals */
 .meal { padding: 0; overflow: hidden; }
