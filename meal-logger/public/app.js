@@ -542,7 +542,7 @@ function showLogged(meal) {
   }
 }
 
-// Copy a recent meal: the last 3 days' meals (leftovers), then older ones from the same time of day as the meal being added (now, or "Eaten at").
+// Copy a recent meal: ones from the same time of day as the meal being added (now, or "Eaten at").
 const MEAL_TIMES = [["breakfast", 5, 11], ["lunch", 11, 16], ["dinner", 16, 22], ["late-night meal", 22, 5]]; // [name, from hour, to hour)
 const mealTimeAt = (d) => { const h = d.getHours(); return MEAL_TIMES.find(([, a, b]) => (a < b ? h >= a && h < b : h >= a || h < b)); };
 const logWhen = () => ($("eatenAt").value ? new Date($("eatenAt").value) : new Date());

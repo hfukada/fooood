@@ -42,16 +42,16 @@ describe("copy a recent meal", () => {
     await log("old toast", ago(120, 8)); // older than 90 days
   });
 
-  it("lists the last 3 days at any time, then older meals in the window; latest of each title", async () => {
+  it("lists only meals eaten in the window, newest first; latest of each title", async () => {
     const list = await recent(5, 11);
-    expect(list.map((m) => m.title)).toEqual(["ramen", "salad", "oatmeal", "toast"]);
-    expect(list[2].id).toBe(oatsNew.id);
+    expect(list.map((m) => m.title)).toEqual(["oatmeal", "toast"]);
+    expect(list[0].id).toBe(oatsNew.id);
   });
 
   it("wraps windows past midnight and applies the zone offset", async () => {
-    expect((await recent(22, 5)).map((m) => m.title)).toEqual(["ramen", "salad", "noodles"]);
+    expect((await recent(22, 5)).map((m) => m.title)).toEqual(["ramen", "noodles"]);
     // 23:00 UTC is 08:00 in Tokyo (+540): breakfast there.
-    expect((await recent(5, 11, 540)).map((m) => m.title)).toEqual(["ramen", "salad", "noodles"]); // the oatmeal and toast (07-09 UTC) are afternoon there
+    expect((await recent(5, 11, 540)).map((m) => m.title)).toEqual(["ramen", "noodles"]); // the oatmeal and toast (07-09 UTC) are afternoon there
   });
 
   it("rejects bad parameters", async () => {
