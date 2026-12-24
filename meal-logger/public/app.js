@@ -518,8 +518,8 @@ $("logForm").onsubmit = async (e) => {
   const fd = new FormData();
   logTray.appendTo(fd);
   if (note) fd.append("note", note);
-  const when = $("eatenAt").value;
-  if (when) fd.append("eaten_at", new Date(when).toISOString());
+  const when = customWhen();
+  if (when) fd.append("eaten_at", when.toISOString());
   $("logBtn").disabled = true; setLog("Estimating with Claude… this takes a few seconds.");
   try {
     showLogged(await api("/api/meals", { method: "POST", body: fd }));
@@ -545,7 +545,15 @@ function showLogged(meal) {
 // Copy a recent meal: ones from the same time of day as the meal being added (now, or "Eaten at").
 const MEAL_TIMES = [["breakfast", 5, 11], ["lunch", 11, 16], ["dinner", 16, 22], ["late-night meal", 22, 5]]; // [name, from hour, to hour)
 const mealTimeAt = (d) => { const h = d.getHours(); return MEAL_TIMES.find(([, a, b]) => (a < b ? h >= a && h < b : h >= a || h < b)); };
-const logWhen = () => ($("eatenAt").value ? new Date($("eatenAt").value) : new Date());
+/** The "Eaten at" time, or null if left at now. Date defaults to today; time defaults to the current time of day. */
+function customWhen() {
+  const now = new Date(), date = $("eatenDate").value || ymd(now), time = $("eatenTime").value;
+  if (!time && date === ymd(now)) return null;
+  const [h, min] = (time || `${now.getHours()}:${now.getMinutes()}`).split(":").map(Number), d = fromYmd(date);
+  d.setHours(h, min);
+  return d;
+}
+const logWhen = () => customWhen() ?? new Date();
 let recentSeq = 0;
 async function loadRecent() {
   const at = logWhen(), [, from, to] = mealTimeAt(at), seq = ++recentSeq;
@@ -571,12 +579,13 @@ function recentRow(m) {
   };
   return b;
 }
-$("eatenAt").addEventListener("change", loadRecent);
+$("eatenDate").addEventListener("change", loadRecent);
+$("eatenTime").addEventListener("change", loadRecent);
 function setLog(msg, err = false) { $("logStatus").textContent = msg; $("logStatus").classList.toggle("error", err); }
-$("addMeal").onclick = () => { setLog(""); loadRecent(); openDialog($("logDialog")); };
+$("addMeal").onclick = () => { setLog(""); $("eatenDate").value = ymd(new Date()); loadRecent(); openDialog($("logDialog")); };
 $("logCancel").onclick = () => $("logDialog").close();
 function resetForm() {
-  logTray.clear(); $("noteInput").value = ""; $("eatenAt").value = "";
+  logTray.clear(); $("noteInput").value = ""; $("eatenTime").value = "";
 }
 
 // ---------- Settings: profile and goal ranges ----------

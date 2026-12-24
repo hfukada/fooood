@@ -197,7 +197,10 @@
       <textarea id="noteInput" rows="2" placeholder="Optional note: &quot;half portion&quot;, &quot;oat milk latte&quot;, &quot;no dressing&quot;…"></textarea>
       <details class="when">
         <summary>Eaten at a different time?</summary>
-        <input id="eatenAt" type="datetime-local" />
+        <div class="when-fields">
+          <input id="eatenDate" type="date" aria-label="Date eaten" />
+          <input id="eatenTime" type="time" aria-label="Time eaten" />
+        </div>
       </details>
       <section id="recentBox" class="recent" hidden>
         <h3 id="recentHead">Copy a recent meal</h3>
