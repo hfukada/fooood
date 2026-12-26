@@ -315,18 +315,18 @@ const inputErrors = async (c: Context<Ctx>, f: () => Promise<Response>) => {
 // One-day goal changes (src/daygoals.ts). The web app only reads them; agents and scripts set them here or through MCP.
 // GET ?from&to (local YYYY-MM-DD, both optional). PUT body: {goals: {calories: {shift: 600} | {min, max} | null, ...}, note?}.
 app.get("/api/day-goals", (c) => inputErrors(c, async () =>
-  c.json({ days: await listDayGoals(c.env, c.get("user"), c.req.query("from") || undefined, c.req.query("to") || undefined) })));
+  c.json({ days: await listDayGoals(c.env, c.get("user"), tz(c.env), c.req.query("from") || undefined, c.req.query("to") || undefined) })));
 app.put("/api/day-goals/:date", (c) => inputErrors(c, async () => {
   const b = await c.req.json<{ goals?: unknown; note?: string | null }>().catch(() => ({}) as { goals?: unknown; note?: string | null });
   const date = c.req.param("date");
-  return c.json((await setDayGoals(c.env, c.get("user"), date, b.goals, b.note)) ?? { date, cleared: true });
+  return c.json((await setDayGoals(c.env, c.get("user"), tz(c.env), date, b.goals, b.note)) ?? { date, cleared: true });
 }));
 app.delete("/api/day-goals/:date", (c) => inputErrors(c, async () => {
   if (!(await clearDayGoals(c.env, c.get("user").id, c.req.param("date")))) return c.json({ error: "Not found" }, 404);
   return c.body(null, 204);
 }));
 
-// Optional Garmin link (src/garmin.ts). PUT {api_key} checks the key, stores it encrypted and pulls the last 28 days.
+// Optional Garmin link (src/garmin.ts). PUT {api_key} checks the key, stores it encrypted and pulls the last 14 days.
 app.get("/api/garmin", async (c) => c.json(await garminStatus(c.env, c.get("user").id, tz(c.env))));
 app.put("/api/garmin", (c) => inputErrors(c, async () => {
   const b = await c.req.json<{ api_key?: unknown }>().catch(() => ({}) as { api_key?: unknown });
@@ -350,10 +350,9 @@ export { app };
 // OAuthProvider serves /mcp (bearer token required), OAuth discovery, registration and tokens; everything else goes to app.
 export default {
   fetch: (req: Request, env: Env, ctx: ExecutionContext) => oauthProvider(env, app).fetch(req, env, ctx),
-  // Daily (wrangler.jsonc triggers): drop meal photos older than PHOTO_DAYS.
-  // Also: pull the latest Garmin days for linked accounts.
-  scheduled: async (_event: ScheduledController, env: Env) => {
-    console.log(`purged ${await purgeOldPhotos(env)} old meal photos`);
+  // wrangler.jsonc triggers. Daily: drop meal photos older than PHOTO_DAYS. Every run: pull Garmin days that aren't final yet.
+  scheduled: async (event: ScheduledController, env: Env) => {
+    if (event.cron === "0 19 * * *") console.log(`purged ${await purgeOldPhotos(env)} old meal photos`);
     const g = await syncAll(env, tz(env));
     console.log(`garmin: synced ${g.synced}, failed ${g.failed}`);
   },

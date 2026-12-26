@@ -86,11 +86,11 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
     title: "Profile and goals",
     description: "The user's profile, daily goal ranges per nutrient, time zone, today's local date, nutrient keys and food categories. " +
       "When today has one-day goal changes, also today_goals (the ranges that apply today), today_changes and today_note. " +
-      "garmin.activity: average Garmin active and total kcal per worn day over the last 28 days, when Garmin is linked.",
+      "garmin.activity: average Garmin active and total kcal per worn day over the last 14 days, when Garmin is linked.",
     annotations: readOnly,
   }, tool(async () => {
     const today = localDate(new Date(), zone);
-    const [day] = await listDayGoals(env, user, today, today);
+    const [day] = await listDayGoals(env, user, zone, today, today);
     const garmin = await garminStatus(env, user.id, zone);
     return {
       email: user.email,
@@ -114,7 +114,7 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
     inputSchema: range,
     annotations: readOnly,
   }, tool(async ({ from, to }) => {
-    const byDate = new Map((await listDayGoals(env, user, from, to)).map((d) => [d.date, d]));
+    const byDate = new Map((await listDayGoals(env, user, zone, from, to)).map((d) => [d.date, d]));
     const burn = await garminDays(env, user.id, from, to);
     const days = (await dailyTotals(env, user.id, from, to, zone)).map((d) => {
       const g = byDate.get(d.date), b = burn.get(d.date);
@@ -130,19 +130,21 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
     inputSchema: range,
     annotations: readOnly,
   }, tool(async ({ from, to }) => {
-    const byDate = new Map((await listDayGoals(env, user, from, to)).map((d) => [d.date, d.goals]));
+    const byDate = new Map((await listDayGoals(env, user, zone, from, to)).map((d) => [d.date, d.goals]));
     return { from, to, ...summarize(await dailyTotals(env, user.id, from, to, zone), userGoals(user), byDate) };
   }));
 
   server.registerTool("list_day_goals", {
     title: "One-day goal changes",
-    description: "Days in a range with one-day goal changes: what was set (changes: per nutrient {shift} or {min, max}), the note, " +
-      "and goals, the ranges that apply that day. Days without changes use get_profile's goals.",
+    description: "Days in a range with one-day goal changes and goals, the ranges that apply that day. changes merges two sources: " +
+      "garmin, the automatic calories/carbs shift from that day's Garmin active kcal (75% of the difference from the 14-day average, " +
+      "at most ±800 kcal; today only shifts up), and manual, what was set with set_day_goals, which wins per nutrient. " +
+      "Days without changes use get_profile's goals.",
     inputSchema: range,
     annotations: readOnly,
   }, tool(async ({ from, to }) => {
     dayRange(from, to, zone);
-    return { days: await listDayGoals(env, user, from, to), goals: userGoals(user) };
+    return { days: await listDayGoals(env, user, zone, from, to), goals: userGoals(user) };
   }));
 
   server.registerTool("top_foods", {
@@ -189,7 +191,7 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
   server.registerTool("suggest_goals", {
     title: "Suggest goals",
     description: "Suggested daily ranges per nutrient for a body and training profile, with how each was derived. Saves nothing. " +
-      "Omit profile to use the saved one. Needs weight, height, age and sex. With Garmin linked and at least 7 worn days in the last 28, " +
+      "Omit profile to use the saved one. Needs weight, height, age and sex. With Garmin linked and at least 7 worn days in the last 14, " +
       "movement comes from Garmin's measured active kcal instead of the training and everyday hours (use_garmin: false to use the hours).",
     inputSchema: { profile: z.object(profileShape).optional(), use_garmin: z.boolean().default(true) },
     annotations: readOnly,
@@ -343,7 +345,9 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
     description: "Change the goal ranges for one local date only, e.g. more calories and carbs on a long-run day or fewer on a rest day. " +
       "Per nutrient give {shift} (moves both ends of the usual range; follows later changes to the usual goals) or {min, max} (replaces the range that day). " +
       "Merges into what the day already has: nutrients left out stay as they are, null drops that nutrient's change. " +
-      "A day left with no changes goes back to the usual goals. The web app shows the day's ranges but can't change them.",
+      "With Garmin linked, calories and carbs also shift automatically from the day's burn; a hand-set change replaces that per nutrient " +
+      "(set {shift: 0} to keep the usual range on a day), and dropping it brings the automatic shift back. " +
+      "The web app shows the day's ranges but can't change them.",
     inputSchema: {
       date,
       goals: z.object(Object.fromEntries(NUTRIENTS.map((k) => [k, changeArg])) as Record<(typeof NUTRIENTS)[number], typeof changeArg>),
@@ -351,13 +355,13 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
     },
     annotations: overwrite,
   }, tool(async ({ date, goals, note }) => {
-    const day = await setDayGoals(env, user, date, goals, note);
+    const day = await setDayGoals(env, user, zone, date, goals, note);
     return day ?? { date, cleared: true, goals: userGoals(user) };
   }));
 
   server.registerTool("clear_day_goals", {
     title: "Clear one-day goals",
-    description: "Remove every one-day goal change for a local date, so it uses the usual goals again.",
+    description: "Remove every hand-set goal change for a local date. The automatic Garmin shift, if any, applies again.",
     inputSchema: { date },
     annotations: overwrite,
   }, tool(async ({ date }) => ({ date, cleared: await clearDayGoals(env, user.id, date) })));

@@ -84,13 +84,15 @@ const rangeOf = (key, day) => {
   }
   return { min: c.min ?? null, max: c.max ?? null };
 };
-/** "Calories +600 kcal, Carbs 400–500 g" for a day's changes, or "" when it has none. */
+/** "Calories +600 kcal, Carbs +150 g · Garmin: 1,556 active kcal" for a day's changes, or "" when it has none. */
 const changesText = (day) => {
-  const ch = state.dayGoals.get(day)?.changes ?? {};
-  return METRICS.filter((m) => ch[m.key]).map((m) => {
+  const d = state.dayGoals.get(day), ch = d?.changes ?? {};
+  const parts = METRICS.filter((m) => ch[m.key] && !("shift" in ch[m.key] && ch[m.key].shift === 0)).map((m) => {
     const c = ch[m.key];
     return `${m.label} ${"shift" in c ? `${c.shift >= 0 ? "+" : "−"}${r(Math.abs(c.shift))}` : rangeText({ min: c.min ?? null, max: c.max ?? null })} ${m.unit}`;
   }).join(", ");
+  const auto = d?.garmin && !d.manual?.calories ? ` · Garmin: ${r(d.garmin.active_kcal).toLocaleString()} active kcal (usual ${r(d.garmin.baseline_kcal).toLocaleString()})` : "";
+  return parts && parts + auto;
 };
 /** Reloads one-day goal changes (they are set elsewhere, so this runs whenever the feed is rebuilt or the app returns). */
 async function loadDayGoals() {
@@ -679,7 +681,7 @@ function renderGarmin() {
     ? "Optional. Link Garmin Connect to calculate ranges from your measured daily burn instead of the hours above."
     : g.activity
       ? `Linked. Last ${g.activity.days} worn days: ${r(g.activity.active_kcal)} active kcal/day (${r(g.activity.total_kcal)} total). Calculate ranges uses this. Last sync ${when(g.last_sync_at)}.`
-      : `Linked, but fewer than 7 days with the watch worn in the last 4 weeks, so Calculate still uses your hours. Last sync ${when(g.last_sync_at)}.`;
+      : `Linked, but fewer than 7 days with the watch worn in the last 2 weeks, so Calculate still uses your hours. Last sync ${when(g.last_sync_at)}.`;
   if (g.connected && g.last_error) setGarminStatus(`Last sync failed: ${g.last_error}`, true);
 }
 async function garminCall(path, method, body, busy) {
@@ -694,7 +696,7 @@ async function garminCall(path, method, body, busy) {
 $("garminLink").onclick = async () => {
   const key = $("garminKey").value.trim();
   if (!key) return setGarminStatus("Paste the key first.", true);
-  await garminCall("/api/garmin", "PUT", { api_key: key }, "Checking the key and fetching the last 4 weeks…");
+  await garminCall("/api/garmin", "PUT", { api_key: key }, "Checking the key and fetching the last 2 weeks…");
   if (state.user.garmin?.connected) $("garminKey").value = "";
 };
 $("garminSync").onclick = () => garminCall("/api/garmin/sync", "POST", null, "Syncing…");

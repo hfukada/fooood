@@ -14,8 +14,9 @@
     // Create with: npx wrangler d1 create meal-logger   (then paste the id here)
     { "binding": "DB", "database_name": "meal-logger", "database_id": "841183b3-8b01-4dc5-a8f4-354f8ca488b5", "migrations_dir": "migrations" }
   ],
-  // Daily at 04:00 Tokyo: delete meal photos older than 7 days (src/photos.ts).
-  "triggers": { "crons": ["0 19 * * *"] },
+  // Daily at 04:00 Tokyo: delete meal photos older than 7 days (src/photos.ts). Every 3 hours, and on the daily run too:
+  // sync linked Garmin accounts (src/garmin.ts), so today's automatic calorie shift keeps up.
+  "triggers": { "crons": ["0 19 * * *", "0 */3 * * *"] },
   "kv_namespaces": [
     // OAuth clients, grants and tokens for the MCP server. Created by ../infra (terraform output oauth_kv_id).
     { "binding": "OAUTH_KV", "id": "cf48adb187114d72a0149498d16b7b73" }
