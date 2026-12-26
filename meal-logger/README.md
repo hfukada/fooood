@@ -10,11 +10,13 @@ Snap a photo of a meal (optionally add a note) and Claude estimates calories, pr
 - "Tell Claude what to fix" on any meal: plain-language corrections ("it was 2 eggs", "half portion") re-run the estimate from the previous estimate and note.
 - Hand edits of the numbers, and delete.
 - Daily summary with progress bars against per-user goal ranges (calories, macros, fiber, calcium, vitamin K), previous/next day navigation, logging to past days.
-- Settings: weight, height, age, sex, training hours/week and an optional target weight calculate a low/high range per nutrient (`src/goals.ts`: Mifflin-St Jeor, IOC/ACSM sports guidance, US DRIs). Every number stays editable before saving.
+- Settings: weight, height, age, sex, training hours/week (running, climbing, hard rides), getting-around hours/week (walking, biking for transport) and an optional target weight calculate a low/high range per nutrient (`src/goals.ts`: Mifflin-St Jeor resting × 1.2 plus movement at 9 and 3.5 kcal/kg/h, IOC/ACSM sports guidance, US DRIs). Every number stays editable before saving.
+- Optional Garmin link (Profile page, `src/garmin.ts`): a Garmin personal API key, stored AES-256-GCM encrypted under `GARMIN_KEY_SECRET` with the user id as authenticated data, so a copied ciphertext won't open for another user (changing the secret means relinking; it's independent of `SESSION_SECRET`). Linking pulls the last 28 days of Garmin daily summaries (total, active, resting kcal, steps); the daily cron keeps them current. With at least 7 worn days (1000+ steps) in the last 28, Calculate ranges uses resting × 1.2 + Garmin's average active kcal instead of the hours. MCP `daily_totals` shows each day's burn next to intake.
 - Trends view: one chart per nutrient over 7/30/90 days with daily bars, a 7-day average and the goal line, plus a table view. Chart.js 4.6.2 is loaded from jsDelivr (with an integrity hash) only when Trends is opened.
 - Breakdowns view: any nutrient over a date range, summed or averaged per logged day, by day/week/month or in total, grouped by category, food, time of day or weekday, with filters on each (`GET /api/explore`; the work happens in `public/app.js`). `GET /api/foods` (`src/foods.ts`) remains for the Discord bot and API use.
 - My foods: a per-user library of foods eaten often, with exact nutrition per unit (e.g. "1 slice (6-slice loaf)", 160 kcal). Every estimate (web, Discord, photo or text, and revisions) gets the library; matched items carry `my_food_id` and `my_food_units`, and the server sets their numbers to units × the library values (`src/myfoods.ts`). Manage it in the My foods tab. Library items show ★.
 - Item edits: tap an item in a meal to edit its name, portion, amount and numbers. Changing the amount scales every number; typing a number sets just that one. The meal's totals move by the item's change and the meal is marked edited. "Also save to My foods" saves the item per unit (per piece for countable portions like "2 slices", the whole portion otherwise), or updates the entry with the same name (`PUT /api/meals/:id/items/:index`).
+- One-day goal changes (e.g. more calories and carbs on a long-run day): set through the MCP server (`set_day_goals`, `clear_day_goals`, `list_day_goals`) or `PUT /api/day-goals/:date`, per nutrient `{shift}` (moves both ends of the usual range) or `{min, max}` (replaces it) and an optional note (`src/daygoals.ts`). The app shows them on the day summary and in Trends but has no control for them. `period_summary` judges each day against its own ranges.
 - Installable to the phone home screen (web manifest), light and dark themes.
 - Every change to a meal (web or Discord) is recorded in `meal_edits` with before/after JSON and a reason.
 
@@ -31,15 +33,17 @@ src/estimate.ts      estimateMeal(): Claude vision + structured output
 src/llm.ts           Anthropic client and refusal-fallback settings
 src/meals.ts         D1 meal helpers, with the meal_edits audit trail
 src/myfoods.ts       "My foods" library: CRUD and applying exact library values to estimated items
+src/daygoals.ts      One-day goal changes: validation, applying them to the usual goals, storage
+src/garmin.ts        Optional Garmin link: encrypted key, daily-summary sync, measured-burn averages
 src/time.ts          Time zone helpers for the bot
 src/discord/         Discord bot: signature check, commands, /ask chat tools, chat history
 scripts/             register-commands.ts (registers the bot's slash commands); backfill-items.ts (one-off, below); import-meals.ts
-migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges; 0005 food categories; 0006 poultry merged into meat; 0007 my_foods)
+migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges; 0005 food categories; 0006 poultry merged into meat; 0007 my_foods; 0008 habits; 0009 meal photos; 0010 day_goals; 0011 garmin)
 public/              Static front end (no build step)
 test/                vitest unit + local D1 integration tests
 ```
 
-API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo (repeatable, up to 8), note, eaten_at), `POST /api/meals/:id/revise` ({correction} as JSON, or multipart with correction and photo fields to add food from photos), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`, `GET /api/my-foods` ({foods, categories}), `POST /api/my-foods`, `PUT /api/my-foods/:id`, `DELETE /api/my-foods/:id`.
+API: `GET /api/me`, `PUT /api/me/goals`, `GET /api/meals?from&to`, `GET /api/summary?from&to&tz_offset_min`, `POST /api/meals` (multipart: photo (repeatable, up to 8), note, eaten_at), `POST /api/meals/:id/revise` ({correction} as JSON, or multipart with correction and photo fields to add food from photos), `PATCH /api/meals/:id`, `DELETE /api/meals/:id`, `GET /api/my-foods` ({foods, categories}), `POST /api/my-foods`, `PUT /api/my-foods/:id`, `DELETE /api/my-foods/:id`, `GET /api/day-goals?from&to` (local dates, optional), `PUT /api/day-goals/:date` ({goals: {calories: {shift: 600} | {min, max} | null, ...}, note}), `DELETE /api/day-goals/:date`, `GET /api/garmin`, `PUT /api/garmin` ({api_key}), `POST /api/garmin/sync`, `DELETE /api/garmin`.
 
 Auth: `GET /auth/login`, `GET /auth/callback`, `GET /auth/logout`.
 
@@ -59,7 +63,7 @@ npm test                            # migrates the local DB, then runs vitest (n
 | Where | What | Deployed? |
 |---|---|---|
 | `wrangler.jsonc` `"vars"` | Non-sensitive config: `TIMEZONE`, `GOOGLE_CLIENT_ID`, `ALLOWED_EMAILS`, `CLAUDE_MODEL` | Yes, on every `npm run deploy` (committed, visible in the dashboard) |
-| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID`, `DISCORD_USER_MAP` | Yes, by `npm run deploy:all` or `npm run secrets:push` (stored encrypted; kept across deploys) |
+| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `GARMIN_KEY_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID`, `DISCORD_USER_MAP` | Yes, by `npm run deploy:all` or `npm run secrets:push` (stored encrypted; kept across deploys) |
 | `.env` (gitignored) | Local overrides: `DEV_USER_EMAIL`, `MOCK_ESTIMATE`, empty `GOOGLE_CLIENT_ID`, optional `ANTHROPIC_API_KEY` | No. Read only by `wrangler dev`, and only when no `.dev.vars` file exists |
 
 - Deploys overwrite `"vars"`, so dashboard edits to them are lost. Change them in `wrangler.jsonc`.

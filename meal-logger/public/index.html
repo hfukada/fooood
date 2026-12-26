@@ -121,9 +121,25 @@
           <label>Sex
             <select name="sex"><option value=""></option><option value="male">Male</option><option value="female">Female</option></select>
           </label>
-          <label>Training (h/week) <input name="training_hours_week" type="number" inputmode="decimal" step="0.5" min="0" max="60" placeholder="optional" /></label>
+          <label>Training (h/week) <input name="training_hours_week" type="number" inputmode="decimal" step="0.5" min="0" max="60" placeholder="optional" title="Running, climbing, hard rides" /></label>
+          <label>Getting around (h/week) <input name="everyday_hours_week" type="number" inputmode="decimal" step="0.5" min="0" max="100" placeholder="optional" title="Walking and biking to get places" /></label>
           <label>Target weight (kg) <input name="target_weight_kg" type="number" inputmode="decimal" step="0.1" min="25" max="300" placeholder="optional" /></label>
         </div>
+        <p class="muted profile-hint">Training: running, climbing, hard rides. Getting around: walking and biking to get places. With Garmin linked, its measured burn is used instead.</p>
+      </section>
+      <section class="card garmin">
+        <h2>Garmin</h2>
+        <p id="garminState" class="muted">Optional. Link Garmin Connect to calculate ranges from your measured daily burn instead of the hours above.</p>
+        <div id="garminConnect" class="garmin-connect">
+          <input id="garminKey" type="password" autocomplete="off" placeholder="Garmin personal API key" aria-label="Garmin personal API key" />
+          <button type="button" id="garminLink" class="small">Link</button>
+        </div>
+        <p id="garminHelp" class="muted" style="font-size:.85rem">Create a key at <a href="https://connect.garmin.com/app/settings/personalApiToken" target="_blank" rel="noopener">Garmin Connect → Personal API token</a>. It's stored encrypted and only used to read your daily calorie and step totals.</p>
+        <div id="garminLinked" class="row" hidden>
+          <button type="button" id="garminSync" class="small">Sync now</button>
+          <button type="button" id="garminUnlink" class="small">Unlink</button>
+        </div>
+        <p id="garminStatus" class="status" role="status"></p>
       </section>
       <section id="projCard" class="card chart-card" hidden>
         <h3>Path to target weight</h3>
@@ -132,7 +148,7 @@
         <details class="proj-notes">
           <summary>How this is worked out</summary>
           <ul>
-            <li><b>Maintenance calories</b> come from the same formula as "Calculate ranges": Mifflin–St Jeor resting energy × 1.2, plus about 9 kcal per kg per training hour.</li>
+            <li><b>Maintenance calories</b> come from the same formula as "Calculate ranges": Mifflin–St Jeor resting energy × 1.2, plus your movement: Garmin's average active calories when linked, otherwise about 9 kcal per kg per training hour and 3.5 per hour of getting around.</li>
             <li><b>Fastest</b> assumes you eat at the bottom of your calorie range every day. <b>Slowest</b> assumes the top of the lower 25% of the range. For weight gain it is mirrored: the top of the range, and the bottom of the upper 25%.</li>
             <li><b>Day by day</b>, the gap between maintenance and intake changes weight at 7,700 kcal per kg. Maintenance is then recalculated from the new weight, so the line flattens as you get closer: a lighter body burns less, which shrinks the deficit.</li>
             <li>If intake meets maintenance before the target, the line levels off and that end of the range doesn't reach the target.</li>

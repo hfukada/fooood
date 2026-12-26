@@ -30,7 +30,7 @@ describe("bone nutrients", () => {
     const res = await req("/api/me/settings", json("PUT", { profile, goals: { calcium_mg: { min: 1000, max: "2500" }, fat_g: { min: "", max: "" }, bogus: { min: 1 } } }));
     expect(res.status).toBe(200);
     const me = await res.json<any>();
-    expect(me.profile).toEqual({ weight_kg: 63, height_cm: 170, age: 30, sex: "male", training_hours_week: null, target_weight_kg: null });
+    expect(me.profile).toEqual({ weight_kg: 63, height_cm: 170, age: 30, sex: "male", training_hours_week: null, everyday_hours_week: null, target_weight_kg: null });
     expect(me.goals).toEqual({ calcium_mg: { min: 1000, max: 2500 } });
     expect(me).not.toHaveProperty("goals_json");
     expect(await (await req("/api/me")).json()).toMatchObject({ goals: { calcium_mg: { min: 1000, max: 2500 } } });

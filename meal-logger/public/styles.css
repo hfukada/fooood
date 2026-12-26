@@ -310,3 +310,8 @@ dialog.photo-view { width: auto; max-width: 96vw; padding: 0; background: #000; 
 dialog.photo-view form { display: block; }
 dialog.photo-view .photo-close { display: block; padding: 0; border: 0; border-radius: 0; background: none; cursor: zoom-out; }
 dialog.photo-view img { display: block; max-width: 96vw; max-height: 90vh; object-fit: contain; }
+.summary .day-adjusted { margin: 6px 0 0; font-size: .85rem; }
+.garmin-connect:not([hidden]) { display: flex; gap: 8px; margin-top: 8px; }
+.garmin-connect input { flex: 1; min-width: 0; padding: 6px 8px; font-size: .9rem; }
+.profile-hint { margin: 8px 0 0; font-size: .85rem; }
+#garminLinked[hidden] { display: none; }

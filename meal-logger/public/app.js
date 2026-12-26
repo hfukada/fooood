@@ -1,6 +1,6 @@
 // Meal Log front end: plain ES modules, no build step.
 const $ = (id) => document.getElementById(id);
-const state = { user: null, meals: [] }; // meals: every meal loaded into the feed
+const state = { user: null, meals: [], dayGoals: new Map() }; // meals: every meal loaded into the feed; dayGoals: ymd -> {changes, note}
 
 // ---------- History: the back button steps through views, the Trends range and Breakdowns settings, and closes dialogs ----------
 // Each entry holds the whole navigable state, so going back restores it. An open dialog adds an entry on top; closing the
@@ -69,8 +69,36 @@ const METRICS = [
   { key: "vitamin_k_mcg", label: "Vitamin K", short: "Vit K", unit: "µg", color: "--vk" },
 ];
 const NUMERIC = METRICS.map((x) => x.key);
-/** The user's {min, max} range for a nutrient; either may be null. */
-const rangeOf = (key) => ({ min: null, max: null, ...(state.user?.goals?.[key] ?? {}) });
+/**
+ * The user's {min, max} range for a nutrient (either may be null), on a given day (ymd) when passed: one-day changes,
+ * set through the API or MCP only (src/daygoals.ts), shift the range ({shift}) or replace it ({min, max}).
+ */
+const rangeOf = (key, day) => {
+  const base = { min: null, max: null, ...(state.user?.goals?.[key] ?? {}) };
+  const c = day && state.dayGoals.get(day)?.changes?.[key];
+  if (!c) return base;
+  if ("shift" in c) {
+    if (!hasRange(base)) return base;
+    const move = (x) => (x == null ? null : Math.max(0, x + c.shift));
+    return { min: move(base.min), max: move(base.max) };
+  }
+  return { min: c.min ?? null, max: c.max ?? null };
+};
+/** "Calories +600 kcal, Carbs 400–500 g" for a day's changes, or "" when it has none. */
+const changesText = (day) => {
+  const ch = state.dayGoals.get(day)?.changes ?? {};
+  return METRICS.filter((m) => ch[m.key]).map((m) => {
+    const c = ch[m.key];
+    return `${m.label} ${"shift" in c ? `${c.shift >= 0 ? "+" : "−"}${r(Math.abs(c.shift))}` : rangeText({ min: c.min ?? null, max: c.max ?? null })} ${m.unit}`;
+  }).join(", ");
+};
+/** Reloads one-day goal changes (they are set elsewhere, so this runs whenever the feed is rebuilt or the app returns). */
+async function loadDayGoals() {
+  try {
+    const { days } = await api("/api/day-goals");
+    state.dayGoals = new Map(days.map((d) => [d.date, d]));
+  } catch { /* the day summaries fall back to the usual goals */ }
+}
 const hasRange = ({ min, max }) => min != null || max != null;
 const rangeText = ({ min, max }) => (min != null && max != null ? `${r(min)}–${r(max)}` : min != null ? `≥ ${r(min)}` : max != null ? `≤ ${r(max)}` : "");
 const inRange = (v, { min, max }) => (min == null || v >= min) && (max == null || v <= max);
@@ -109,7 +137,7 @@ async function initFeed() {
   state.meals = [];
   $("days").innerHTML = "";
   let first;
-  try { first = await api(`/api/meals?from=1970-01-01T00:00:00.000Z&to=${encodeURIComponent(feed.from.toISOString())}&limit=1`); }
+  try { [first] = await Promise.all([api(`/api/meals?from=1970-01-01T00:00:00.000Z&to=${encodeURIComponent(feed.from.toISOString())}&limit=1`), loadDayGoals()]); }
   catch (e) { $("days").innerHTML = `<p class="card status error">${escapeHtml(e.message)}</p>`; return; }
   if (gen !== feed.gen) return;
   feed.oldest = first[0] ? startOfDay(new Date(first[0].eaten_at)) : null;
@@ -175,7 +203,7 @@ function renderDay(d) {
     $("days").insertBefore(sec, after ?? null);
   }
   const oldSummary = sec.querySelector("details.summary");
-  const summary = summaryCard(meals, oldSummary ? oldSummary.open : isToday);
+  const summary = summaryCard(meals, oldSummary ? oldSummary.open : isToday, key);
   if (oldSummary) oldSummary.replaceWith(summary); else sec.querySelector(".day-head").after(summary);
 
   const cards = new Map([...sec.querySelectorAll(".meal")].map((el) => [el.dataset.id, el]));
@@ -279,16 +307,18 @@ async function goToDay(d) {
 
 // Rebuild after midnight when the app comes back to the foreground.
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && view === "feed" && feed.today && +startOfDay(new Date()) !== +feed.today) initFeed();
+  if (document.hidden || view !== "feed" || !feed.today) return;
+  if (+startOfDay(new Date()) !== +feed.today) initFeed();
+  else loadDayGoals().then(renderAllDays); // one-day goals may have been set from elsewhere meanwhile
 });
 
 // ---------- Day summary ----------
-function summaryCard(meals, open) {
+function summaryCard(meals, open, day) {
   const t = Object.fromEntries(METRICS.map(({ key }) => [key, meals.reduce((a, m) => a + (m[key] || 0), 0)]));
   // Meals logged before calcium/vitamin K were tracked have no value until backfilled.
   const missingMicros = meals.filter((m) => m.calcium_mg == null).length;
   const bar = (m) => {
-    const val = t[m.key], g = rangeOf(m.key);
+    const val = t[m.key], g = rangeOf(m.key, day);
     if (!hasRange(g)) {
       return `<div class="bar"><span>${m.short ?? m.label}</span><div class="track"></div><span>${r(val)} ${m.unit}</span></div>`;
     }
@@ -302,13 +332,15 @@ function summaryCard(meals, open) {
         <div class="fill ${m.color.slice(2)}${g.max != null && val > g.max ? " over" : ""}" style="width:${pct(val)}"></div></div>
       <span>${r(val)} / ${rangeText(g)} ${m.unit}</span></div>`;
   };
-  const kg = rangeOf("calories");
+  const kg = rangeOf("calories", day);
   const kcalNote = !hasRange(kg) ? "" : kg.min != null && t.calories < kg.min ? `${r(kg.min - t.calories)} to range` : kg.max != null && t.calories > kg.max ? `${r(t.calories - kg.max)} over` : "in range";
-  const anyGoals = METRICS.some((m) => hasRange(rangeOf(m.key)));
+  const anyGoals = METRICS.some((m) => hasRange(rangeOf(m.key, day)));
+  const adjusted = changesText(day), dayNote = state.dayGoals.get(day)?.note;
   const el = Object.assign(document.createElement("details"), { className: "card summary", open: !!open });
   el.innerHTML = `
     <summary class="kcal"><b>${r(t.calories)}</b><span>kcal</span> ${kcalNote ? `<span class="muted">${kcalNote}</span>` : ""}
       <span class="muted count">${meals.length} meal${meals.length === 1 ? "" : "s"}</span></summary>
+    ${adjusted ? `<p class="muted day-adjusted">Goals for this day: ${escapeHtml(adjusted)}${dayNote ? ` · ${escapeHtml(dayNote)}` : ""}</p>` : ""}
     <div class="bars">${METRICS.map(bar).join("")}</div>
     ${missingMicros || !anyGoals ? `<p class="muted" style="margin:8px 0 0;font-size:.85rem">${missingMicros ? `calcium/vitamin K missing for ${missingMicros}` : ""}${missingMicros && !anyGoals ? " · " : ""}${anyGoals ? "" : '<a href="#" class="set-goals">set goals</a>'}</p>` : ""}`;
   const sg = el.querySelector(".set-goals"); if (sg) sg.onclick = (e) => { e.preventDefault(); showView("profile"); };
@@ -589,7 +621,7 @@ function resetForm() {
 }
 
 // ---------- Settings: profile and goal ranges ----------
-const PROFILE = ["weight_kg", "height_cm", "age", "sex", "training_hours_week", "target_weight_kg"];
+const PROFILE = ["weight_kg", "height_cm", "age", "sex", "training_hours_week", "everyday_hours_week", "target_weight_kg"];
 const jsonPost = (path, body, method = "POST") => api(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 function setGoalInputs(goals, basis = {}) {
@@ -611,6 +643,7 @@ function fillProfile() {
   setCalc("Fill in weight, height, age and sex, then Calculate. You can change any number before saving.");
   setGoalsStatus("");
   renderProjection();
+  renderGarmin();
   loadHabits();
   $("whoami").textContent = u.email ? `Signed in as ${u.email}` : "";
 }
@@ -620,7 +653,8 @@ $("calcGoals").onclick = async () => {
   try {
     const s = await jsonPost("/api/goals/suggest", profileFromForm());
     setGoalInputs(s.goals, s.basis);
-    setCalc(`Maintenance is about ${s.maintenance_kcal} kcal/day. Adjust any number, then Save.`);
+    const a = state.user?.garmin?.activity;
+    setCalc(`Maintenance is about ${s.maintenance_kcal} kcal/day${a ? `, from Garmin's measured burn over ${a.days} days` : ""}. Adjust any number, then Save.`);
   } catch (e) { setCalc(e.message, true); }
 };
 $("goalsForm").onsubmit = async (e) => {
@@ -632,6 +666,45 @@ $("goalsForm").onsubmit = async (e) => {
     renderAllDays(); renderTrends(); renderProjection();
     setGoalsStatus("Saved.");
   } catch (err) { setGoalsStatus(`Not saved: ${err.message}`, true); }
+};
+
+// ---------- Garmin (Profile page): optional link; with enough days, Calculate uses its measured burn ----------
+const setGarminStatus = (msg, err = false) => { $("garminStatus").textContent = msg; $("garminStatus").classList.toggle("error", err); };
+const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never");
+function renderGarmin() {
+  const g = state.user?.garmin ?? { connected: false };
+  $("garminConnect").hidden = $("garminHelp").hidden = g.connected;
+  $("garminLinked").hidden = !g.connected;
+  $("garminState").textContent = !g.connected
+    ? "Optional. Link Garmin Connect to calculate ranges from your measured daily burn instead of the hours above."
+    : g.activity
+      ? `Linked. Last ${g.activity.days} worn days: ${r(g.activity.active_kcal)} active kcal/day (${r(g.activity.total_kcal)} total). Calculate ranges uses this. Last sync ${when(g.last_sync_at)}.`
+      : `Linked, but fewer than 7 days with the watch worn in the last 4 weeks, so Calculate still uses your hours. Last sync ${when(g.last_sync_at)}.`;
+  if (g.connected && g.last_error) setGarminStatus(`Last sync failed: ${g.last_error}`, true);
+}
+async function garminCall(path, method, body, busy) {
+  setGarminStatus(busy);
+  try {
+    const res = await jsonPost(path, body ?? {}, method);
+    state.user = { ...state.user, garmin: res };
+    renderGarmin(); renderProjection();
+    setGarminStatus(`Fetched ${res.fetched} day${res.fetched === 1 ? "" : "s"}.`);
+  } catch (e) { setGarminStatus(e.message, true); }
+}
+$("garminLink").onclick = async () => {
+  const key = $("garminKey").value.trim();
+  if (!key) return setGarminStatus("Paste the key first.", true);
+  await garminCall("/api/garmin", "PUT", { api_key: key }, "Checking the key and fetching the last 4 weeks…");
+  if (state.user.garmin?.connected) $("garminKey").value = "";
+};
+$("garminSync").onclick = () => garminCall("/api/garmin/sync", "POST", null, "Syncing…");
+$("garminUnlink").onclick = async () => {
+  if (!confirm("Unlink Garmin? The key and the fetched days are deleted.")) return;
+  try {
+    await api("/api/garmin", { method: "DELETE" });
+    state.user = { ...state.user, garmin: { connected: false, activity: null } };
+    renderGarmin(); renderProjection(); setGarminStatus("Unlinked.");
+  } catch (e) { setGarminStatus(e.message, true); }
 };
 
 // ---------- Habits (Profile page): short notes every estimate takes into account; saved as soon as they're added or removed ----------
@@ -672,10 +745,11 @@ $("habitInput").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault()
 // recalculated from the new weight each day, so the curve flattens as it nears the target.
 const KCAL_PER_KG = 7700, PROJ_MAX_DAYS = 3 * 365;
 let projChart = null;
-/** Maintenance kcal/day; mirrors suggestGoals in src/goals.ts (Mifflin-St Jeor × 1.2 + training). */
+/** Maintenance kcal/day; mirrors suggestGoals in src/goals.ts (Mifflin-St Jeor × 1.2 + movement: Garmin's measured active kcal, else hours). */
 function maintenanceAt(w, p) {
   const resting = 10 * w + 6.25 * p.height_cm - 5 * p.age + (p.sex === "male" ? 5 : -161);
-  return resting * 1.2 + (9 * w * (p.training_hours_week ?? 0)) / 7;
+  const measured = state.user?.garmin?.activity?.active_kcal;
+  return resting * 1.2 + (measured ?? (9 * w * (p.training_hours_week ?? 0) + 3.5 * w * (p.everyday_hours_week ?? 0)) / 7);
 }
 /** Daily weights from today at a fixed intake; stops at the target, or levels off, within PROJ_MAX_DAYS. */
 function simulateWeight(p, intake) {
@@ -847,6 +921,7 @@ async function loadTrends() {
     const [rows] = await Promise.all([
       api(`/api/summary?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(end.toISOString())}&tz_offset_min=${-new Date().getTimezoneOffset()}`),
       loadChartJs(),
+      loadDayGoals(),
     ]);
     const byDay = new Map(rows.map((x) => [x.day, x]));
     trends.rows = [];
@@ -879,15 +954,17 @@ function renderTrends() {
     const daily = all.slice(-trends.days);
     const logged = daily.filter((x) => x != null);
     const g = rangeOf(m.key);
+    const perDay = shown.map((x) => rangeOf(m.key, x.day)); // differs from g on days with one-day changes
+    const adjustedDays = perDay.filter((x) => x.min !== g.min || x.max !== g.max).length;
     const mean = logged.length ? logged.reduce((a, b) => a + b, 0) / logged.length : null;
-    const hit = logged.filter((x) => inRange(x, g)).length;
+    const hit = daily.filter((x, i) => x != null && inRange(x, perDay[i])).length;
 
     const card = document.createElement("section");
     card.className = "card chart-card";
     card.innerHTML = `<h3>${m.label} <span class="muted">(${m.unit})</span></h3>
       <p class="stat">${mean == null ? "Nothing logged in this range" :
         `Avg ${r(mean)} ${m.unit}/day over ${logged.length} logged day${logged.length === 1 ? "" : "s"}` +
-        (hasRange(g) ? ` · range ${rangeText(g)} · in range on ${hit}` : "")}</p>
+        (hasRange(g) ? ` · range ${rangeText(g)}${adjustedDays ? ` (changed on ${adjustedDays} day${adjustedDays === 1 ? "" : "s"})` : ""} · in range on ${hit}` : "")}</p>
       <div class="chart-box"><canvas role="img" aria-label="${m.label} per day for the last ${trends.days} days"></canvas></div>`;
     box.append(card);
 
@@ -897,12 +974,12 @@ function renderTrends() {
     ];
     if (g.min != null && g.max != null) {
       // Shaded band: an invisible low line, and the high line filled down to it.
-      datasets.push({ type: "line", label: LOW, data: daily.map(() => g.min), borderWidth: 0, pointRadius: 0, pointHitRadius: 0, order: 4 });
-      datasets.push({ type: "line", label: "Range", data: daily.map(() => g.max), borderWidth: 0, pointRadius: 0, pointHitRadius: 0,
+      datasets.push({ type: "line", label: LOW, data: perDay.map((x) => x.min), borderWidth: 0, pointRadius: 0, pointHitRadius: 0, order: 4 });
+      datasets.push({ type: "line", label: "Range", data: perDay.map((x) => x.max), borderWidth: 0, pointRadius: 0, pointHitRadius: 0,
         fill: "-1", backgroundColor: withAlpha(v("--text"), 0.12), order: 4 });
     } else if (hasRange(g)) {
       const at = g.min ?? g.max;
-      datasets.push({ type: "line", label: g.min != null ? "Minimum" : "Maximum", data: daily.map(() => at), borderColor: v("--muted"), borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, order: 2 });
+      datasets.push({ type: "line", label: g.min != null ? "Minimum" : "Maximum", data: perDay.map((x) => (g.min != null ? x.min : x.max) ?? at), borderColor: v("--muted"), borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0, order: 2 });
     }
     trends.charts.push(new Chart(card.querySelector("canvas"), {
       data: { labels, datasets },
@@ -913,7 +990,7 @@ function renderTrends() {
           legend: { position: "top", align: "end", labels: { boxWidth: 10, boxHeight: 10, color: v("--muted"), font: { size: 11 }, sort: (a, b) => a.datasetIndex - b.datasetIndex, filter: (i) => i.text !== LOW } },
           tooltip: {
             filter: (i) => i.dataset.label !== LOW,
-            callbacks: { label: (c) => c.dataset.label === "Range" ? `Range: ${rangeText(g)} ${m.unit}` : `${c.dataset.label}: ${r(c.parsed.y)} ${m.unit}` },
+            callbacks: { label: (c) => c.dataset.label === "Range" ? `Range: ${rangeText(perDay[c.dataIndex])} ${m.unit}` : `${c.dataset.label}: ${r(c.parsed.y)} ${m.unit}` },
           },
         },
         scales: {

@@ -41,22 +41,31 @@ export async function dailyTotals(env: Env, userId: string, from: string, to: st
   return [...days.values()].map((d) => ({ ...d, ...(Object.fromEntries(NUTRIENTS.map((k) => [k, round1(d[k])])) as Totals) }));
 }
 
-/** Totals, averages per logged day, and how many logged days fell below, within or above each goal range. */
-export function summarize(days: Day[], goals: Goals) {
+/**
+ * Totals, averages per logged day, and how many logged days fell below, within or above each goal range.
+ * byDate holds the ranges for days with one-day changes (src/daygoals.ts); other days are judged against `goals`.
+ */
+export function summarize(days: Day[], goals: Goals, byDate: Map<string, Goals> = new Map()) {
   const total = zero();
   for (const d of days) for (const k of NUTRIENTS) total[k] += d[k];
   const n = days.length;
   const nutrients = Object.fromEntries(NUTRIENTS.map((k) => {
-    const g = goals[k];
-    const vs = g && {
-      goal: g,
-      below: days.filter((d) => g.min != null && d[k] < g.min).length,
-      above: days.filter((d) => g.max != null && d[k] > g.max).length,
-    };
+    const count = { below: 0, within: 0, above: 0, adjusted_days: 0 };
+    let judged = false;
+    for (const d of days) {
+      const day = byDate.get(d.date);
+      const g = (day ?? goals)[k];
+      if (day && JSON.stringify(g) !== JSON.stringify(goals[k])) count.adjusted_days++;
+      if (!g) continue;
+      judged = true;
+      if (g.min != null && d[k] < g.min) count.below++;
+      else if (g.max != null && d[k] > g.max) count.above++;
+      else count.within++;
+    }
     return [k, {
       total: round1(total[k]),
       avg_per_logged_day: n ? round1(total[k] / n) : null,
-      ...(vs && { ...vs, within: n - vs.below - vs.above }),
+      ...((goals[k] || judged) && { goal: goals[k] ?? null, ...count }),
     }];
   }));
   return { days_logged: n, meals: days.reduce((s, d) => s + d.meals, 0), nutrients };

@@ -12,14 +12,17 @@ export interface Profile {
   height_cm: number | null;
   age: number | null;
   sex: "male" | "female" | null;
+  /** Hard training: running, climbing, hard rides. */
   training_hours_week: number | null;
+  /** Easy movement to get around: walking and biking for transport. */
+  everyday_hours_week: number | null;
   target_weight_kg: number | null;
 }
 
 export class InputError extends Error {}
 
 const LIMITS: Record<Exclude<keyof Profile, "sex">, [number, number]> = {
-  weight_kg: [25, 300], height_cm: [100, 250], age: [13, 110], training_hours_week: [0, 60], target_weight_kg: [25, 300],
+  weight_kg: [25, 300], height_cm: [100, 250], age: [13, 110], training_hours_week: [0, 60], everyday_hours_week: [0, 100], target_weight_kg: [25, 300],
 };
 
 /** Validates a profile from the client. Blank values become null; out-of-range values throw InputError. */
@@ -37,7 +40,7 @@ export function parseProfile(input: unknown): Profile {
   if (sex !== null && sex !== "male" && sex !== "female") throw new InputError("sex must be male or female");
   return {
     weight_kg: num("weight_kg"), height_cm: num("height_cm"), age: num("age"), sex,
-    training_hours_week: num("training_hours_week"), target_weight_kg: num("target_weight_kg"),
+    training_hours_week: num("training_hours_week"), everyday_hours_week: num("everyday_hours_week"), target_weight_kg: num("target_weight_kg"),
   };
 }
 
@@ -63,11 +66,16 @@ export function parseGoals(input: unknown): Goals {
 
 const round = (n: number, step: number) => Math.round(n / step) * step;
 
-/** Training energy: running is roughly 9 kcal per kg per hour above resting. */
-const TRAINING_KCAL_PER_KG_HOUR = 9;
-// Daily life apart from training (sedentary PAL). Training is added separately, so a higher
-// factor would count exercise twice; 1.2 matched Garmin-measured burn and a stable weight.
-const DAILY_LIFE_FACTOR = 1.2;
+/** Hard training (running, climbing): roughly 9 kcal per kg per hour above resting. */
+export const TRAINING_KCAL_PER_KG_HOUR = 9;
+/** Easy movement (walking, biking to get around): roughly 3.5 kcal per kg per hour above resting. */
+export const EVERYDAY_KCAL_PER_KG_HOUR = 3.5;
+// Sleeping, sitting and chores; all movement is added on top, from hours or from Garmin. Resting × 1.2 matches the
+// "resting" figure Garmin reports (which already includes daily life) to within 1-2% for the people checked.
+export const DAILY_LIFE_FACTOR = 1.2;
+
+/** Measured burn from Garmin (src/garmin.ts): average active kcal per worn day over `days` days. */
+export interface MeasuredActivity { active_kcal: number; days: number }
 
 /** Carbs in g/kg/day by weekly training hours (IOC/ACSM). */
 function carbBand(hours: number): [number, number] {
@@ -84,13 +92,15 @@ export interface Suggestion {
   maintenance_kcal: number;
 }
 
-export function suggestGoals(p: Profile): Suggestion {
+/** With `measured`, movement comes from Garmin's active kcal instead of the profile's hours. */
+export function suggestGoals(p: Profile, measured: MeasuredActivity | null = null): Suggestion {
   const { weight_kg: w, height_cm: h, age, sex } = p;
   if (w == null || h == null || age == null || sex == null) throw new InputError("Weight, height, age and sex are needed to calculate");
   const hours = p.training_hours_week ?? 0;
 
   const resting = 10 * w + 6.25 * h - 5 * age + (sex === "male" ? 5 : -161);
-  const training = (TRAINING_KCAL_PER_KG_HOUR * w * hours) / 7;
+  const fromHours = (TRAINING_KCAL_PER_KG_HOUR * w * hours + EVERYDAY_KCAL_PER_KG_HOUR * w * (p.everyday_hours_week ?? 0)) / 7;
+  const training = measured ? measured.active_kcal : fromHours;
   const maintenance = resting * DAILY_LIFE_FACTOR + training;
 
   // Gentle, training-safe change toward a target weight: about 0.25-0.5 kg/week.
@@ -119,7 +129,9 @@ export function suggestGoals(p: Profile): Suggestion {
       vitamin_k_mcg: { min: vitK, max: null },
     },
     basis: {
-      calories: `Maintenance about ${round(maintenance, 10)} kcal (resting ${Math.round(resting)} × ${DAILY_LIFE_FACTOR} + training ${Math.round(training)}/day)${shift}; ±5%`,
+      calories: `Maintenance about ${round(maintenance, 10)} kcal (resting ${Math.round(resting)} × ${DAILY_LIFE_FACTOR} + ` +
+        (measured ? `Garmin active ${Math.round(training)}/day over ${measured.days} days` : `movement ${Math.round(training)}/day from training and everyday hours`) +
+        `)${shift}; ±5%`,
       protein_g: `${pLo.toFixed(1)}–${pHi.toFixed(1)} g/kg${mode === "lose" ? " (higher to keep muscle while losing)" : ""}`,
       carbs_g: `${cLo}–${cHi} g/kg for ${hours} h/week of training`,
       fat_g: "20–35% of calories",

@@ -38,7 +38,7 @@ describe("user map", () => {
 
 import { suggestGoals } from "../src/goals";
 describe("goal suggestions", () => {
-  const base = { weight_kg: 63, height_cm: 170, age: 30, sex: "male" as const, training_hours_week: 5, target_weight_kg: null };
+  const base = { weight_kg: 63, height_cm: 170, age: 30, sex: "male" as const, training_hours_week: 5, everyday_hours_week: null, target_weight_kg: null };
   it("moves calories gently toward a target weight and raises protein when losing", () => {
     const keep = suggestGoals(base), lose = suggestGoals({ ...base, target_weight_kg: 60 }), gain = suggestGoals({ ...base, target_weight_kg: 66 });
     expect(keep.goals.calories.min! - lose.goals.calories.min!).toBeGreaterThanOrEqual(300);
@@ -46,6 +46,15 @@ describe("goal suggestions", () => {
     expect(lose.goals.protein_g).toEqual({ min: 115, max: 140 }); // 1.8-2.2 g/kg
     expect(gain.goals.calories.min!).toBeGreaterThan(keep.goals.calories.min!);
     expect(suggestGoals({ ...base, target_weight_kg: 63.5 }).goals).toEqual(keep.goals); // under 1 kg: maintain
+  });
+  it("adds everyday movement, or uses Garmin's measured burn instead of hours", () => {
+    // Resting 1548 × 1.2 = 1858; training 9 × 63 × 5 / 7 = 405; getting around 3.5 × 63 × 7 / 7 = 221.
+    expect(suggestGoals(base).maintenance_kcal).toBe(2260);
+    expect(suggestGoals({ ...base, everyday_hours_week: 7 }).maintenance_kcal).toBe(2480);
+    const g = suggestGoals({ ...base, everyday_hours_week: 7 }, { active_kcal: 570, days: 25 });
+    expect(g.maintenance_kcal).toBe(2430);
+    expect(g.basis.calories).toMatch(/Garmin active 570\/day over 25 days/);
+    expect(g.goals.carbs_g).toEqual(suggestGoals(base).goals.carbs_g); // carbs still follow training hours
   });
   it("uses age and sex for calcium and vitamin K, and hours for carbs", () => {
     expect(suggestGoals({ ...base, sex: "female", age: 55 }).goals.calcium_mg).toEqual({ min: 1200, max: 2000 });

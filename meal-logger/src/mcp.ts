@@ -9,6 +9,8 @@ import { logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { mayUse } from "./auth";
 import { type Env, tz, type User } from "./env";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
+import { clearDayGoals, listDayGoals, setDayGoals } from "./daygoals";
+import { garminDays, garminStatus } from "./garmin";
 import { foodStats, GROUPS, loadCategories, parseFoodQuery } from "./foods";
 import { fetchImageUrl, IMAGE_HOSTS } from "./imageurl";
 import { InputError, NUTRIENTS, parseGoals, parseProfile, suggestGoals } from "./goals";
@@ -43,7 +45,8 @@ const profileShape = {
   height_cm: z.number().nullable().optional(),
   age: z.number().nullable().optional(),
   sex: z.enum(["male", "female"]).nullable().optional(),
-  training_hours_week: z.number().nullable().optional(),
+  training_hours_week: z.number().nullable().optional().describe("Hard training: running, climbing, hard rides"),
+  everyday_hours_week: z.number().nullable().optional().describe("Easy movement to get around: walking, biking for transport"),
   target_weight_kg: z.number().nullable().optional(),
 };
 const rangeArg = z.object({ min: z.number().min(0).nullable(), max: z.number().min(0).nullable() });
@@ -72,7 +75,8 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
         `Dates are local dates in ${zone}. Call get_profile first for today's date, goals and the category list. ` +
         `Ranges cover at most ${MAX_DAYS} days. Averages are per logged day (days with at least one meal).` +
         (canWrite
-          ? " You can also log, revise, edit and delete meals, manage My foods (exact per-unit nutrition the estimator uses) and change goals. " +
+          ? " You can also log, revise, edit and delete meals, manage My foods (exact per-unit nutrition the estimator uses), change goals, " +
+            "and shift goals for a single day (set_day_goals) for training or rest days. " +
             "Find meal ids and item indexes with list_meals or get_meal."
           : " This connection is read-only."),
     },
@@ -80,32 +84,66 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
 
   server.registerTool("get_profile", {
     title: "Profile and goals",
-    description: "The user's profile, daily goal ranges per nutrient, time zone, today's local date, nutrient keys and food categories.",
+    description: "The user's profile, daily goal ranges per nutrient, time zone, today's local date, nutrient keys and food categories. " +
+      "When today has one-day goal changes, also today_goals (the ranges that apply today), today_changes and today_note. " +
+      "garmin.activity: average Garmin active and total kcal per worn day over the last 28 days, when Garmin is linked.",
     annotations: readOnly,
-  }, tool(async () => ({
-    email: user.email,
-    name: user.name,
-    timezone: zone,
-    today: localDate(new Date(), zone),
-    profile: user.profile_json ? JSON.parse(user.profile_json) : null,
-    goals: userGoals(user),
-    nutrients: NUTRIENTS,
-    categories: await loadCategories(env),
-  })));
+  }, tool(async () => {
+    const today = localDate(new Date(), zone);
+    const [day] = await listDayGoals(env, user, today, today);
+    const garmin = await garminStatus(env, user.id, zone);
+    return {
+      email: user.email,
+      name: user.name,
+      timezone: zone,
+      today,
+      profile: user.profile_json ? JSON.parse(user.profile_json) : null,
+      goals: userGoals(user),
+      ...(day && { today_goals: day.goals, today_changes: day.changes, today_note: day.note }),
+      garmin: { connected: garmin.connected, last_sync_at: garmin.last_sync_at ?? null, activity: garmin.activity },
+      nutrients: NUTRIENTS,
+      categories: await loadCategories(env),
+    };
+  }));
 
   server.registerTool("daily_totals", {
     title: "Daily totals",
-    description: "Meal count and nutrient totals for each local date in the range that has meals. Days with nothing logged are left out.",
+    description: "Meal count and nutrient totals for each local date in the range that has meals. Days with nothing logged are left out. " +
+      "goals is the usual daily range; a day with one-day changes also carries day_goals (the ranges that applied) and day_note. " +
+      "With Garmin linked, a day also carries burn: Garmin's total, active and resting kcal and steps (worn: false means the watch was off, so burn is only resting).",
     inputSchema: range,
     annotations: readOnly,
-  }, tool(async ({ from, to }) => ({ days: await dailyTotals(env, user.id, from, to, zone), goals: userGoals(user) })));
+  }, tool(async ({ from, to }) => {
+    const byDate = new Map((await listDayGoals(env, user, from, to)).map((d) => [d.date, d]));
+    const burn = await garminDays(env, user.id, from, to);
+    const days = (await dailyTotals(env, user.id, from, to, zone)).map((d) => {
+      const g = byDate.get(d.date), b = burn.get(d.date);
+      return { ...d, ...(g && { day_goals: g.goals, day_note: g.note }), ...(b && { burn: { total_kcal: b.total_kcal, active_kcal: b.active_kcal, bmr_kcal: b.bmr_kcal, steps: b.steps, worn: b.worn } }) };
+    });
+    return { days, goals: userGoals(user) };
+  }));
 
   server.registerTool("period_summary", {
     title: "Period summary",
-    description: "For a date range: days logged, meal count, and per nutrient the total, the average per logged day, and how many logged days were below, within or above the goal range.",
+    description: "For a date range: days logged, meal count, and per nutrient the total, the average per logged day, and how many logged days were below, within or above the goal range. " +
+      "Each day is judged against its own ranges when it has one-day changes; adjusted_days counts those days.",
     inputSchema: range,
     annotations: readOnly,
-  }, tool(async ({ from, to }) => ({ from, to, ...summarize(await dailyTotals(env, user.id, from, to, zone), userGoals(user)) })));
+  }, tool(async ({ from, to }) => {
+    const byDate = new Map((await listDayGoals(env, user, from, to)).map((d) => [d.date, d.goals]));
+    return { from, to, ...summarize(await dailyTotals(env, user.id, from, to, zone), userGoals(user), byDate) };
+  }));
+
+  server.registerTool("list_day_goals", {
+    title: "One-day goal changes",
+    description: "Days in a range with one-day goal changes: what was set (changes: per nutrient {shift} or {min, max}), the note, " +
+      "and goals, the ranges that apply that day. Days without changes use get_profile's goals.",
+    inputSchema: range,
+    annotations: readOnly,
+  }, tool(async ({ from, to }) => {
+    dayRange(from, to, zone);
+    return { days: await listDayGoals(env, user, from, to), goals: userGoals(user) };
+  }));
 
   server.registerTool("top_foods", {
     title: "Top foods",
@@ -151,10 +189,14 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
   server.registerTool("suggest_goals", {
     title: "Suggest goals",
     description: "Suggested daily ranges per nutrient for a body and training profile, with how each was derived. Saves nothing. " +
-      "Omit profile to use the saved one. Needs weight, height, age and sex.",
-    inputSchema: { profile: z.object(profileShape).optional() },
+      "Omit profile to use the saved one. Needs weight, height, age and sex. With Garmin linked and at least 7 worn days in the last 28, " +
+      "movement comes from Garmin's measured active kcal instead of the training and everyday hours (use_garmin: false to use the hours).",
+    inputSchema: { profile: z.object(profileShape).optional(), use_garmin: z.boolean().default(true) },
     annotations: readOnly,
-  }, tool(async ({ profile }) => suggestGoals(parseProfile(profile ?? (user.profile_json ? JSON.parse(user.profile_json) : {})))));
+  }, tool(async ({ profile, use_garmin }) => suggestGoals(
+    parseProfile(profile ?? (user.profile_json ? JSON.parse(user.profile_json) : {})),
+    use_garmin ? (await garminStatus(env, user.id, zone)).activity : null,
+  )));
 
   if (!canWrite) return server;
 
@@ -291,6 +333,34 @@ export function buildServer(env: Env, user: User, canWrite = false): McpServer {
     if (!(await deleteMyFood(env, user.id, id))) throw notFound("My foods entry");
     return { deleted: id };
   }));
+
+  const changeArg = z.union([
+    z.object({ shift: z.number().min(-100000).max(100000).describe("Added to both ends of the usual range, e.g. 600 or -300") }).strict(),
+    z.object({ min: z.number().min(0).nullable(), max: z.number().min(0).nullable() }).strict(),
+  ]).nullable().optional();
+  server.registerTool("set_day_goals", {
+    title: "Set one-day goals",
+    description: "Change the goal ranges for one local date only, e.g. more calories and carbs on a long-run day or fewer on a rest day. " +
+      "Per nutrient give {shift} (moves both ends of the usual range; follows later changes to the usual goals) or {min, max} (replaces the range that day). " +
+      "Merges into what the day already has: nutrients left out stay as they are, null drops that nutrient's change. " +
+      "A day left with no changes goes back to the usual goals. The web app shows the day's ranges but can't change them.",
+    inputSchema: {
+      date,
+      goals: z.object(Object.fromEntries(NUTRIENTS.map((k) => [k, changeArg])) as Record<(typeof NUTRIENTS)[number], typeof changeArg>),
+      note: z.string().max(200).nullable().optional().describe("Why, e.g. \"30 km long run\"; null clears it, omitted keeps it"),
+    },
+    annotations: overwrite,
+  }, tool(async ({ date, goals, note }) => {
+    const day = await setDayGoals(env, user, date, goals, note);
+    return day ?? { date, cleared: true, goals: userGoals(user) };
+  }));
+
+  server.registerTool("clear_day_goals", {
+    title: "Clear one-day goals",
+    description: "Remove every one-day goal change for a local date, so it uses the usual goals again.",
+    inputSchema: { date },
+    annotations: overwrite,
+  }, tool(async ({ date }) => ({ date, cleared: await clearDayGoals(env, user.id, date) })));
 
   server.registerTool("update_settings", {
     title: "Update profile and goals",

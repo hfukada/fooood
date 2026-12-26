@@ -18,6 +18,8 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   /** Signs session cookies. Any long random string. */
   SESSION_SECRET?: string;
+  /** Encrypts stored Garmin API keys (src/garmin.ts). Any long random string; changing it means relinking Garmin. */
+  GARMIN_KEY_SECRET?: string;
   /** Comma-separated Google emails allowed in. Empty lets nobody in. */
   ALLOWED_EMAILS?: string;
   DEV_USER_EMAIL?: string;

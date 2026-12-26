@@ -122,8 +122,8 @@ describe("mcp tools", () => {
   let token: string;
   beforeAll(async () => { token = await connect("me@example.com"); });
 
-  const READ = ["daily_totals", "get_meal", "get_profile", "list_meals", "list_my_foods", "period_summary", "suggest_goals", "top_foods"];
-  const WRITE = ["delete_meal", "delete_my_food", "edit_meal_item", "log_meal", "revise_meal", "save_my_food", "update_meal", "update_settings"];
+  const READ = ["daily_totals", "get_meal", "get_profile", "list_day_goals", "list_meals", "list_my_foods", "period_summary", "suggest_goals", "top_foods"];
+  const WRITE = ["clear_day_goals", "delete_meal", "delete_my_food", "edit_meal_item", "log_meal", "revise_meal", "save_my_food", "set_day_goals", "update_meal", "update_settings"];
 
   it("lists only read tools when the user leaves write unticked", async () => {
     const readOnlyToken = await connect("me@example.com", false);
@@ -219,6 +219,29 @@ describe("mcp tools", () => {
 
     const s = (await tool(token, "suggest_goals", { profile: { weight_kg: 70, height_cm: 175, age: 35, sex: "male", training_hours_week: 5 } })).data;
     expect(s.goals.protein_g).toEqual({ min: 110, max: 140 });
+  });
+
+  it("shifts goals for single days, and judges those days against them", async () => {
+    // Usual calories 1800-2200; Dec 1 ate 1500 (below), Dec 2 ate 2000 (within).
+    const rest = (await tool(token, "set_day_goals", { date: "2026-12-01", goals: { calories: { shift: -400 } }, note: "rest day" })).data;
+    expect(rest).toMatchObject({ date: "2026-12-01", changes: { calories: { shift: -400 } }, note: "rest day", goals: { calories: { min: 1400, max: 1800 } } });
+    await tool(token, "set_day_goals", { date: "2026-12-02", goals: { calories: { min: 2500, max: 3000 }, carbs_g: { min: 400, max: null } } });
+    // Merge: dropping carbs keeps calories.
+    const merged = (await tool(token, "set_day_goals", { date: "2026-12-02", goals: { carbs_g: null } })).data;
+    expect(merged.changes).toEqual({ calories: { min: 2500, max: 3000 } });
+
+    const listed = (await tool(token, "list_day_goals", { from: "2026-12-01", to: "2026-12-31" })).data.days;
+    expect(listed.map((d: any) => [d.date, d.goals.calories])).toEqual([["2026-12-01", { min: 1400, max: 1800 }], ["2026-12-02", { min: 2500, max: 3000 }]]);
+    const days = (await tool(token, "daily_totals", { from: "2026-12-01", to: "2026-12-02" })).data.days;
+    expect(days[0]).toMatchObject({ day_goals: { calories: { min: 1400, max: 1800 } }, day_note: "rest day" });
+
+    const sum = (await tool(token, "period_summary", { from: "2026-12-01", to: "2026-12-07" })).data;
+    expect(sum.nutrients.calories).toMatchObject({ goal: { min: 1800, max: 2200 }, below: 1, within: 1, above: 0, adjusted_days: 2 });
+
+    expect((await tool(token, "set_day_goals", { date: "2026-02-30", goals: { calories: { shift: 100 } } })).isError).toBe(true);
+    expect((await tool(token, "clear_day_goals", { date: "2026-12-01" })).data).toEqual({ date: "2026-12-01", cleared: true });
+    expect((await tool(token, "set_day_goals", { date: "2026-12-02", goals: { calories: null } })).data).toMatchObject({ cleared: true });
+    expect((await tool(token, "list_day_goals", { from: "2026-12-01", to: "2026-12-31" })).data.days).toEqual([]);
   });
 
   it("reports bad input as a tool error", async () => {

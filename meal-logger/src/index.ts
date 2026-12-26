@@ -1,5 +1,5 @@
 import { type Context, Hono } from "hono";
-import type { Env, User } from "./env";
+import { type Env, tz, type User } from "./env";
 import { authenticate, authRoutes, getOrCreateUser } from "./auth";
 import { estimateMyFood, isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
 import { deleteMeal, editItem, listMeals, type MealRow, parseItemEdit, recentMealsAt, toApi, toBase64 } from "./meals";
@@ -9,6 +9,8 @@ import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggest
 import { foodStats, loadCategories, parseFoodQuery } from "./foods";
 import { deleteMyFood, listMyFoods, parseMyFood, saveMyFood } from "./myfoods";
 import { addHabit, deleteHabit, listHabits } from "./habits";
+import { clearDayGoals, listDayGoals, setDayGoals } from "./daygoals";
+import { connectGarmin, disconnectGarmin, garminStatus, syncAll, syncUser } from "./garmin";
 import { getPhoto, PHOTO_DAYS, photoIds, purgeOldPhotos } from "./photos";
 import { oauthProvider, oauthRoutes } from "./oauth";
 
@@ -41,7 +43,8 @@ const userApi = (u: User) => {
   return { ...rest, profile: profile_json ? JSON.parse(profile_json) : null, goals: goals_json ? JSON.parse(goals_json) : {} };
 };
 
-app.get("/api/me", (c) => c.json(userApi(c.get("user"))));
+// garmin: link status and measured activity (no key), so the Profile page and its projection can use it.
+app.get("/api/me", async (c) => c.json({ ...userApi(c.get("user")), garmin: await garminStatus(c.env, c.get("user").id, tz(c.env)) }));
 
 // Save profile and goal ranges together (the settings dialog).
 app.put("/api/me/settings", async (c) => {
@@ -54,13 +57,15 @@ app.put("/api/me/settings", async (c) => {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
   }
-  return c.json(userApi(await saveSettings(c.env, c.get("user").id, profile, goals)));
+  const saved = await saveSettings(c.env, c.get("user").id, profile, goals);
+  return c.json({ ...userApi(saved), garmin: await garminStatus(c.env, saved.id, tz(c.env)) });
 });
 
-// Suggested ranges for a profile. Nothing is saved.
+// Suggested ranges for a profile, using Garmin's measured burn when linked with enough days. Nothing is saved.
 app.post("/api/goals/suggest", async (c) => {
   try {
-    return c.json(suggestGoals(parseProfile(await c.req.json())));
+    const { activity } = await garminStatus(c.env, c.get("user").id, tz(c.env));
+    return c.json(suggestGoals(parseProfile(await c.req.json()), activity));
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
@@ -297,6 +302,46 @@ app.delete("/api/habits/:id", async (c) => {
   return c.body(null, 204);
 });
 
+/** Runs a handler, answering an InputError with 400 and its message. */
+const inputErrors = async (c: Context<Ctx>, f: () => Promise<Response>) => {
+  try {
+    return await f();
+  } catch (e) {
+    if (e instanceof InputError) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+};
+
+// One-day goal changes (src/daygoals.ts). The web app only reads them; agents and scripts set them here or through MCP.
+// GET ?from&to (local YYYY-MM-DD, both optional). PUT body: {goals: {calories: {shift: 600} | {min, max} | null, ...}, note?}.
+app.get("/api/day-goals", (c) => inputErrors(c, async () =>
+  c.json({ days: await listDayGoals(c.env, c.get("user"), c.req.query("from") || undefined, c.req.query("to") || undefined) })));
+app.put("/api/day-goals/:date", (c) => inputErrors(c, async () => {
+  const b = await c.req.json<{ goals?: unknown; note?: string | null }>().catch(() => ({}) as { goals?: unknown; note?: string | null });
+  const date = c.req.param("date");
+  return c.json((await setDayGoals(c.env, c.get("user"), date, b.goals, b.note)) ?? { date, cleared: true });
+}));
+app.delete("/api/day-goals/:date", (c) => inputErrors(c, async () => {
+  if (!(await clearDayGoals(c.env, c.get("user").id, c.req.param("date")))) return c.json({ error: "Not found" }, 404);
+  return c.body(null, 204);
+}));
+
+// Optional Garmin link (src/garmin.ts). PUT {api_key} checks the key, stores it encrypted and pulls the last 28 days.
+app.get("/api/garmin", async (c) => c.json(await garminStatus(c.env, c.get("user").id, tz(c.env))));
+app.put("/api/garmin", (c) => inputErrors(c, async () => {
+  const b = await c.req.json<{ api_key?: unknown }>().catch(() => ({}) as { api_key?: unknown });
+  const fetched = await connectGarmin(c.env, c.get("user").id, b.api_key, tz(c.env));
+  return c.json({ fetched, ...(await garminStatus(c.env, c.get("user").id, tz(c.env))) });
+}));
+app.post("/api/garmin/sync", (c) => inputErrors(c, async () => {
+  const fetched = await syncUser(c.env, c.get("user").id, tz(c.env));
+  return c.json({ fetched, ...(await garminStatus(c.env, c.get("user").id, tz(c.env))) });
+}));
+app.delete("/api/garmin", async (c) => {
+  await disconnectGarmin(c.env, c.get("user").id);
+  return c.body(null, 204);
+});
+
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
 /** The web app alone, without OAuth or /mcp (tests call it directly). */
@@ -306,7 +351,10 @@ export { app };
 export default {
   fetch: (req: Request, env: Env, ctx: ExecutionContext) => oauthProvider(env, app).fetch(req, env, ctx),
   // Daily (wrangler.jsonc triggers): drop meal photos older than PHOTO_DAYS.
+  // Also: pull the latest Garmin days for linked accounts.
   scheduled: async (_event: ScheduledController, env: Env) => {
     console.log(`purged ${await purgeOldPhotos(env)} old meal photos`);
+    const g = await syncAll(env, tz(env));
+    console.log(`garmin: synced ${g.synced}, failed ${g.failed}`);
   },
 } satisfies ExportedHandler<Env>;
