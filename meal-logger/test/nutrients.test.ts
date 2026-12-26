@@ -43,9 +43,9 @@ describe("bone nutrients", () => {
   it("suggests ranges from a profile", async () => {
     const res = await req("/api/goals/suggest", json("POST", { weight_kg: 63, height_cm: 170, age: 30, sex: "male", training_hours_week: 5 }));
     const s = await res.json<any>();
-    // Resting 1548 x 1.4 + training 9 x 63 x 5 / 7 = 405  ->  about 2570
-    expect(s.maintenance_kcal).toBe(2570);
-    expect(s.goals.calories).toEqual({ min: 2450, max: 2700 });
+    // Resting 1548 x 1.2 + training 9 x 63 x 5 / 7 = 405  ->  about 2260
+    expect(s.maintenance_kcal).toBe(2260);
+    expect(s.goals.calories).toEqual({ min: 2150, max: 2400 });
     expect(s.goals.carbs_g).toEqual({ min: 315, max: 440 }); // 5-7 g/kg
     expect(s.goals.protein_g).toEqual({ min: 100, max: 125 }); // 1.6-2.0 g/kg
     expect(s.goals.calcium_mg).toEqual({ min: 1000, max: 2500 });

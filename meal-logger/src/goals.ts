@@ -65,6 +65,9 @@ const round = (n: number, step: number) => Math.round(n / step) * step;
 
 /** Training energy: running is roughly 9 kcal per kg per hour above resting. */
 const TRAINING_KCAL_PER_KG_HOUR = 9;
+// Daily life apart from training (sedentary PAL). Training is added separately, so a higher
+// factor would count exercise twice; 1.2 matched Garmin-measured burn and a stable weight.
+const DAILY_LIFE_FACTOR = 1.2;
 
 /** Carbs in g/kg/day by weekly training hours (IOC/ACSM). */
 function carbBand(hours: number): [number, number] {
@@ -88,12 +91,12 @@ export function suggestGoals(p: Profile): Suggestion {
 
   const resting = 10 * w + 6.25 * h - 5 * age + (sex === "male" ? 5 : -161);
   const training = (TRAINING_KCAL_PER_KG_HOUR * w * hours) / 7;
-  const maintenance = resting * 1.4 + training;
+  const maintenance = resting * DAILY_LIFE_FACTOR + training;
 
   // Gentle, training-safe change toward a target weight: about 0.25-0.5 kg/week.
   const diff = p.target_weight_kg == null ? 0 : p.target_weight_kg - w;
   const mode = diff <= -1 ? "lose" : diff >= 1 ? "gain" : "maintain";
-  const floor = resting * 1.2 + training; // never plan to eat below resting + daily life + what training burns
+  const floor = resting + training; // never plan to eat below resting energy plus what training burns
   const kcal = mode === "lose" ? Math.max(floor, maintenance - 350) : mode === "gain" ? maintenance + 300 : maintenance;
 
   const [cLo, cHi] = carbBand(hours);
@@ -116,7 +119,7 @@ export function suggestGoals(p: Profile): Suggestion {
       vitamin_k_mcg: { min: vitK, max: null },
     },
     basis: {
-      calories: `Maintenance about ${round(maintenance, 10)} kcal (resting ${Math.round(resting)} × 1.4 + training ${Math.round(training)}/day)${shift}; ±5%`,
+      calories: `Maintenance about ${round(maintenance, 10)} kcal (resting ${Math.round(resting)} × ${DAILY_LIFE_FACTOR} + training ${Math.round(training)}/day)${shift}; ±5%`,
       protein_g: `${pLo.toFixed(1)}–${pHi.toFixed(1)} g/kg${mode === "lose" ? " (higher to keep muscle while losing)" : ""}`,
       carbs_g: `${cLo}–${cHi} g/kg for ${hours} h/week of training`,
       fat_g: "20–35% of calories",

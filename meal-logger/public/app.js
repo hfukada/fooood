@@ -672,10 +672,10 @@ $("habitInput").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault()
 // recalculated from the new weight each day, so the curve flattens as it nears the target.
 const KCAL_PER_KG = 7700, PROJ_MAX_DAYS = 3 * 365;
 let projChart = null;
-/** Maintenance kcal/day; mirrors suggestGoals in src/goals.ts (Mifflin-St Jeor × 1.4 + training). */
+/** Maintenance kcal/day; mirrors suggestGoals in src/goals.ts (Mifflin-St Jeor × 1.2 + training). */
 function maintenanceAt(w, p) {
   const resting = 10 * w + 6.25 * p.height_cm - 5 * p.age + (p.sex === "male" ? 5 : -161);
-  return resting * 1.4 + (9 * w * (p.training_hours_week ?? 0)) / 7;
+  return resting * 1.2 + (9 * w * (p.training_hours_week ?? 0)) / 7;
 }
 /** Daily weights from today at a fixed intake; stops at the target, or levels off, within PROJ_MAX_DAYS. */
 function simulateWeight(p, intake) {
