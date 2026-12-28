@@ -28,7 +28,7 @@
     "GOOGLE_CLIENT_ID": "414004564276-6df3n9ahqq3c1a44gfii51np7h45edjr.apps.googleusercontent.com",
     // Comma-separated Google emails allowed to sign in. Empty lets nobody in.
     "ALLOWED_EMAILS": "bl00asparagus@gmail.com,shikiyokasei@gmail.com,hiroshi@fukada.us",
-    "CLAUDE_MODEL": "claude-opus-5-5",
+    "CLAUDE_MODEL": "claude-opus-5-6",
     // IANA zone for the Discord bot's "today" and meal times.
     "TIMEZONE": "Asia/Tokyo"
   }

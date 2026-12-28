@@ -199,6 +199,6 @@ npm run import:meals -- import/<file>.json --email you@example.com --remote
 
 ## Model and cost
 
-`CLAUDE_MODEL` defaults to `claude-opus-5-5` with effort `medium`. Rough guess: about 2–5 cents per photo. Set `"CLAUDE_MODEL": "claude-sonnet-5-5"` in `wrangler.jsonc` to cut that roughly in half. Server-side refusal fallback is on, so a rare safety-classifier decline is retried on another model automatically.
+`CLAUDE_MODEL` defaults to `claude-opus-5-6` with effort `medium`. Rough guess: about 2–5 cents per photo. Set `"CLAUDE_MODEL": "claude-sonnet-5-6"` in `wrangler.jsonc` to cut that roughly in half. Server-side refusal fallback is on, so a rare safety-classifier decline is retried on another model automatically.
 
 Estimates from photos are approximate (portion size is the biggest source of error). The note field and "fix" box are the quickest way to tighten them.

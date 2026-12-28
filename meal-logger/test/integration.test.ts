@@ -1,14 +1,14 @@
 // Runs the handler against local D1 (wrangler's platform proxy). No Discord or Claude calls.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getPlatformProxy } from "wrangler";
 import { handleDiscord, logMeal } from "../src/discord/handler";
-import { runTool } from "../src/discord/chat";
+import { chat, runTool } from "../src/discord/chat";
 import { appendChat, loadChat } from "../src/discord/history";
 import { resolveUser } from "../src/discord/users";
 import type { Env } from "../src/env";
 import type { EstimateResult } from "../src/estimate";
 import { getMeal, insertMeal } from "../src/meals";
-import { keypair, sign } from "./helpers";
+import { claudeReply, keypair, sign } from "./helpers";
 
 let proxy: Awaited<ReturnType<typeof getPlatformProxy<Env>>>;
 let env: Env;
@@ -117,5 +117,24 @@ describe("chat tools", () => {
     await runTool(env, me.id, "delete_meal", { meal_id: "m1", reason: "asked" });
     expect(await getMeal(env, me.id, "m1")).toBeNull();
     expect(await getMeal(env, wife.id, "m2")).not.toBeNull();
+  });
+});
+
+describe("chat replies", () => {
+  it("doesn't save a reply that failed schema enforcement", async () => {
+    const user = (await resolveUser(env, "222"))!.id;
+    const realFetch = globalThis.fetch;
+    let reply = claudeReply("schema_enforcement_failed", "half a rep");
+    vi.stubGlobal("fetch", async (url: string | URL | Request, init?: RequestInit) =>
+      String(url instanceof Request ? url.url : url).startsWith("https://api.anthropic.com/") ? reply : realFetch(url, init));
+    try {
+      expect(await chat(env, user, "hi")).toBe("Sorry, my reply came back incomplete. Please try again.");
+      expect(await loadChat(env, user)).toEqual([]);
+      reply = claudeReply("end_turn", "Hello!");
+      expect(await chat(env, user, "hi")).toBe("Hello!");
+      expect(await loadChat(env, user)).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

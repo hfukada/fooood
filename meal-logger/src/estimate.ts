@@ -4,7 +4,7 @@ import { z } from "zod";
 import { model, type Env, tz } from "./env";
 import { localDateTime } from "./time";
 import { type Category, loadCategories } from "./foods";
-import { client, fallback, type ClientOptions } from "./llm";
+import { assertSchema, badJson, client, fallback, type ClientOptions } from "./llm";
 import { type Habit, listHabits } from "./habits";
 import { applyMyFoods, libraryForPrompt, listMyFoods, type MyFood } from "./myfoods";
 
@@ -194,8 +194,9 @@ export async function estimateMeal(env: Env, input: EstimateInput, opts: Estimat
     system: buildSystem(SYSTEM, userContext(habits, library)),
     output_config: { effort, format: betaZodOutputFormat(mealEstimateSchema(slugs, library.length > 0)) },
     messages: [{ role: "user", content }],
-  });
+  }).catch(badJson);
 
+  assertSchema(response);
   if (response.stop_reason === "refusal") throw new Error("The model declined to estimate this meal");
   if (response.stop_reason === "max_tokens") throw new Error("The estimate was cut off. Try again with a shorter note.");
   const parsed = response.parsed_output;
@@ -292,7 +293,8 @@ The meal's existing totals were estimated earlier; split them across the items w
     messages: [{ role: "user", content: `Meal: ${meal.title}
 ${meal.note ? `User's note: ${meal.note}\n` : ""}Existing meal totals: fiber ${meal.fiber_g ?? "unknown"} g, calcium ${meal.calcium_mg ?? "unknown"} mg, vitamin K ${meal.vitamin_k_mcg ?? "unknown"} µg
 Items (JSON): ${JSON.stringify(meal.items.map(({ name, portion, calories, protein_g, carbs_g, fat_g }) => ({ name, portion, calories, protein_g, carbs_g, fat_g })))}` }],
-  });
+  }).catch(badJson);
+  assertSchema(response);
   if (response.stop_reason === "refusal") throw new Error("The model declined");
   if (response.stop_reason === "max_tokens") throw new Error("The reply was cut off");
   const parsed = response.parsed_output;
@@ -347,7 +349,8 @@ export async function estimateMyFood(env: Env, input: { images: Photo[]; name?: 
     system: buildSystem(MY_FOOD_SYSTEM, userContext(habits)),
     output_config: { effort, format: betaZodOutputFormat(MyFoodEstimate.extend({ category: categoryEnum(slugs) })) },
     messages: [{ role: "user", content }],
-  });
+  }).catch(badJson);
+  assertSchema(response);
   if (response.stop_reason === "refusal") throw new Error("The model declined to estimate this food");
   if (response.stop_reason === "max_tokens") throw new Error("The estimate was cut off. Try a shorter description.");
   const p = response.parsed_output;
