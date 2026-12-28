@@ -1,8 +1,12 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { verifyDiscordRequest } from "../src/discord/verify";
 import { localDate, localDayRange, parseLocalDateTime, tzOffsetMinutes } from "../src/time";
 import { parseUserMap } from "../src/discord/users";
-import { keypair, sign } from "./helpers";
+import { assertSchema, badJson, schemaFailed } from "../src/llm";
+import { claudeReply, keypair, sign } from "./helpers";
 
 describe("signature", () => {
   it("accepts a valid signature and rejects tampering", async () => {
@@ -61,5 +65,37 @@ describe("goal suggestions", () => {
     expect(suggestGoals({ ...base, sex: "female" }).goals.vitamin_k_mcg).toEqual({ min: 90, max: null });
     expect(suggestGoals({ ...base, training_hours_week: null }).goals.carbs_g).toEqual({ min: 190, max: 315 }); // 3-5 g/kg
     expect(suggestGoals({ ...base, training_hours_week: 10 }).goals.carbs_g).toEqual({ min: 380, max: 630 }); // 6-10 g/kg
+  });
+});
+
+describe("incomplete model replies", () => {
+  const INCOMPLETE = "The reply came back incomplete. Please try again.";
+  // Goes through the real SDK, so a reworded SDK error fails here.
+  const parse = (text: string) => new Anthropic({ apiKey: "unused", maxRetries: 0, fetch: async () => claudeReply("max_tokens", text) })
+    .beta.messages.parse({
+      model: "m", max_tokens: 1, messages: [{ role: "user", content: "x" }],
+      output_config: { format: betaZodOutputFormat(z.object({ kcal: z.number() })) },
+    }).catch(badJson);
+
+  it.each([["cut-short JSON", '{"kcal": 1'], ["JSON that doesn't fit the schema", '{"kcal": "lots"}']])("replaces the SDK error for %s", async (_name, text) => {
+    const e = await parse(text).then(() => null, (err: Error) => err);
+    expect(e?.message).toBe(INCOMPLETE);
+    expect(e?.cause).toBeInstanceOf(Anthropic.AnthropicError);
+  });
+  it("leaves good replies and other errors alone", async () => {
+    expect((await parse('{"kcal": 1}')).parsed_output).toEqual({ kcal: 1 });
+    for (const err of [new Anthropic.AnthropicError("Connection error."), new Error("Failed to parse structured output")]) {
+      let thrown: unknown;
+      try { badJson(err); } catch (e) { thrown = e; }
+      expect(thrown).toBe(err);
+    }
+  });
+  it("discards only replies that failed schema enforcement", () => {
+    expect(schemaFailed({ stop_reason: "schema_enforcement_failed" })).toBe(true);
+    expect(() => assertSchema({ stop_reason: "schema_enforcement_failed" })).toThrow(INCOMPLETE);
+    for (const stop_reason of ["end_turn", "max_tokens", "refusal", null]) {
+      expect(schemaFailed({ stop_reason })).toBe(false);
+      expect(() => assertSchema({ stop_reason })).not.toThrow();
+    }
   });
 });
