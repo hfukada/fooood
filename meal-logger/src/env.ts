@@ -41,6 +41,6 @@ export interface User {
   goals_json: string | null;
 }
 
-export const model = (env: Env) => env.CLAUDE_MODEL || "claude-opus-5-5";
+export const model = (env: Env) => env.CLAUDE_MODEL || "claude-opus-5-6";
 /** TIMEZONE from the environment, else the machine's local zone (UTC on Cloudflare's servers). */
 export const tz = (env: Env) => env.TIMEZONE || Intl.DateTimeFormat().resolvedOptions().timeZone;

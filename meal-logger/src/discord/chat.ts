@@ -3,7 +3,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { Env } from "../env";
 import { model, tz } from "../env";
 import { estimateMeal, type EstimateOptions } from "../estimate";
-import { client, fallback, textOf } from "../llm";
+import { schemaFailed, client, fallback, textOf } from "../llm";
 import { foodStats, GROUPS, parseFoodQuery } from "../foods";
 import { NUTRIENTS } from "../goals";
 import { applyEstimate, deleteMeal, type Editable, getMeal, insertMeal, listMeals, type MealRow, rowToEstimate, totals, updateMeal } from "../meals";
@@ -130,6 +130,7 @@ export async function chat(env: Env, userId: string, text: string): Promise<stri
       messages,
     });
     if (res.stop_reason === "refusal") return "Sorry, I can't help with that one.";
+    if (schemaFailed(res)) return "Sorry, my reply came back incomplete. Please try again.";
     messages.push({ role: "assistant", content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
     const calls = res.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
     if (res.stop_reason !== "tool_use" || calls.length === 0) {

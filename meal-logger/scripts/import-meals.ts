@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { model, type Env } from "../src/env";
-import { client, fallback } from "../src/llm";
+import { assertSchema, badJson, client, fallback } from "../src/llm";
 import { parseLocalDateTime } from "../src/time";
 import { d1, q, target } from "./d1";
 
@@ -53,7 +53,8 @@ async function fillGaps(m: Meal): Promise<z.infer<typeof Fill>> {
     system: "You fill in missing nutrition values for meals someone already logged. Use typical food-composition values (Japanese foods where relevant) for the listed items and portions, consistent with the values already given. For calcium and vitamin K, count dairy, fortified foods, small-boned fish, leafy greens, seaweed and natto. Give your single best estimate; never leave fields empty.",
     output_config: { effort: "low", format: betaZodOutputFormat(Fill) },
     messages: [{ role: "user", content: `Meal: ${m.title}\nItems (JSON; null fat means unknown): ${JSON.stringify(m.items)}\nKnown meal fiber_g: ${m.fiber_g}` }],
-  });
+  }).catch(badJson);
+  assertSchema(res);
   if (res.stop_reason === "refusal") throw new Error("The model declined");
   const out = res.parsed_output;
   if (!out) throw new Error(`Could not parse (stop_reason: ${res.stop_reason})`);
