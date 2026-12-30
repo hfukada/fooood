@@ -1,0 +1,8 @@
+# Response headers for the static files (Workers static assets; this file itself isn't served).
+# Worker responses (/api, /auth, /oauth, /mcp) get theirs in src/index.ts securityHeaders.
+# Chart.js comes from jsDelivr (pinned with integrity in app.js); photo previews are blob: URLs.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: same-origin
+  X-Frame-Options: DENY

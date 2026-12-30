@@ -1,6 +1,6 @@
 import { type Context, Hono } from "hono";
 import { type Env, tz, type User } from "./env";
-import { authenticate, authRoutes, getOrCreateUser } from "./auth";
+import { authenticate, authRoutes, crossOrigin, getOrCreateUser, purgeExpiredSessions } from "./auth";
 import { estimateMyFood, isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
 import { deleteMeal, editItem, listMeals, type MealRow, parseItemEdit, recentMealsAt, toApi, toBase64 } from "./meals";
 import { copyMeal, logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
@@ -24,6 +24,7 @@ app.route("/auth", authRoutes);
 app.route("/oauth", oauthRoutes); // the MCP OAuth consent page; the rest of OAuth is in the provider below
 
 app.use("/api/*", async (c, next) => {
+  if (crossOrigin(c.req.raw)) return c.json({ error: "Cross-origin request refused" }, 403);
   const auth = await authenticate(c);
   if ("status" in auth) {
     return c.json({ error: auth.status === 401 ? "Not signed in" : "This account is not allowed" }, auth.status);
@@ -32,9 +33,10 @@ app.use("/api/*", async (c, next) => {
   await next();
 });
 
+// Details stay in the logs; messages meant for the user come back as 400s (InputError) instead.
 app.onError((err, c) => {
   console.error(err);
-  return c.json({ error: err.message || "Server error" }, 500);
+  return c.json({ error: "Server error" }, 500);
 });
 
 /** The user as the front end sees it: profile and goals parsed. */
@@ -347,12 +349,29 @@ app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 /** The web app alone, without OAuth or /mcp (tests call it directly). */
 export { app };
 
+// Static files get theirs from public/_headers; these go on everything the Worker answers.
+// Worker pages (consent, sign-out) have inline CSS only and no scripts.
+const WORKER_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
+export function securityHeaders(res: Response): Response {
+  const out = new Response(res.body, res);
+  out.headers.set("X-Content-Type-Options", "nosniff");
+  out.headers.set("Referrer-Policy", "same-origin");
+  out.headers.set("X-Frame-Options", "DENY");
+  if ((out.headers.get("content-type") ?? "").startsWith("text/html") && !out.headers.has("content-security-policy")) {
+    out.headers.set("Content-Security-Policy", WORKER_CSP);
+  }
+  return out;
+}
+
 // OAuthProvider serves /mcp (bearer token required), OAuth discovery, registration and tokens; everything else goes to app.
 export default {
-  fetch: (req: Request, env: Env, ctx: ExecutionContext) => oauthProvider(env, app).fetch(req, env, ctx),
-  // wrangler.jsonc triggers. Daily: drop meal photos older than PHOTO_DAYS. Every run: pull Garmin days that aren't final yet.
+  fetch: async (req: Request, env: Env, ctx: ExecutionContext) => securityHeaders(await oauthProvider(env, app).fetch(req, env, ctx)),
+  // wrangler.jsonc triggers. Daily: drop meal photos older than PHOTO_DAYS and expired sessions. Every run: pull Garmin days that aren't final yet.
   scheduled: async (event: ScheduledController, env: Env) => {
-    if (event.cron === "0 19 * * *") console.log(`purged ${await purgeOldPhotos(env)} old meal photos`);
+    if (event.cron === "0 19 * * *") {
+      console.log(`purged ${await purgeOldPhotos(env)} old meal photos`);
+      console.log(`purged ${await purgeExpiredSessions(env)} expired sessions`);
+    }
     const g = await syncAll(env, tz(env));
     console.log(`garmin: synced ${g.synced}, failed ${g.failed}`);
   },

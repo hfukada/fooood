@@ -1,8 +1,8 @@
 // MCP server behind OAuth, end to end against local D1 and KV: register a client, sign in, consent, exchange the code, call tools.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { SignJWT } from "jose";
 import { getPlatformProxy } from "wrangler";
 import worker from "../src/index";
+import { createSession } from "../src/auth";
 import type { Env } from "../src/env";
 
 let proxy: Awaited<ReturnType<typeof getPlatformProxy<Env>>>;
@@ -34,9 +34,7 @@ beforeAll(async () => {
 });
 afterAll(async () => proxy?.dispose());
 
-const session = (email: string) =>
-  new SignJWT({ email }).setProtectedHeader({ alg: "HS256" }).setIssuer("meal-logger").setIssuedAt().setExpirationTime("1h")
-    .sign(new TextEncoder().encode(env.SESSION_SECRET!));
+const session = (email: string) => createSession(env, email);
 const b64url = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const cookiesOf = (res: Response) => res.headers.getSetCookie().map((c) => c.split(";")[0]);
 
@@ -60,9 +58,11 @@ async function connect(email: string, write = true): Promise<string> {
   expect(signedOut.status).toBe(302);
   expect(signedOut.headers.get("location")).toBe(`/auth/login?next=${encodeURIComponent(authorize)}`);
 
-  const cookie = `session=${await session(email)}`;
+  const cookie = `__Host-session=${await session(email)}`;
   const page = await call(authorize, { headers: { cookie } });
   expect(page.status).toBe(200);
+  expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  expect(page.headers.get("x-content-type-options")).toBe("nosniff");
   const body = await page.text();
   expect(body).toContain("Test &#60;b&#62;agent&#60;/b&#62;"); // client-chosen name is escaped
   expect(body).toContain("client.test");
@@ -72,7 +72,7 @@ async function connect(email: string, write = true): Promise<string> {
 
   const approve = await call("/oauth/authorize", {
     method: "POST",
-    headers: { cookie: [cookie, ...cookiesOf(page)].join("; "), "content-type": "application/x-www-form-urlencoded" },
+    headers: { cookie: [cookie, ...cookiesOf(page)].join("; "), "content-type": "application/x-www-form-urlencoded", origin: ORIGIN },
     body: new URLSearchParams({ handle, decision: "approve", ...(write && { write: "1" }) }),
   });
   expect(approve.status).toBe(302);
@@ -248,6 +248,15 @@ describe("mcp tools", () => {
     const r = await tool(token, "daily_totals", { from: "2026-12-07", to: "2026-12-01" });
     expect(r.isError).toBe(true);
     expect(r.data.error).toMatch(/on or before/);
+  });
+
+  it("refuses a consent approval posted from another origin", async () => {
+    const res = await call("/oauth/authorize", {
+      method: "POST",
+      headers: { cookie: `__Host-session=${await session("me@example.com")}`, "content-type": "application/x-www-form-urlencoded", origin: "https://evil.fukada.us" },
+      body: new URLSearchParams({ handle: "x", decision: "approve", write: "1" }),
+    });
+    expect(res.status).toBe(403);
   });
 
   it("cuts off a token once its email leaves ALLOWED_EMAILS", async () => {

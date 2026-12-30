@@ -38,7 +38,7 @@ src/garmin.ts        Optional Garmin link: encrypted key, daily-summary sync, me
 src/time.ts          Time zone helpers for the bot
 src/discord/         Discord bot: signature check, commands, /ask chat tools, chat history
 scripts/             register-commands.ts (registers the bot's slash commands); backfill-items.ts (one-off, below); import-meals.ts
-migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges; 0005 food categories; 0006 poultry merged into meat; 0007 my_foods; 0008 habits; 0009 meal photos; 0010 day_goals; 0011 garmin)
+migrations/          D1 schema (0001 users, meals; 0002 discord_chat, meal_edits; 0003 calcium, vitamin K; 0004 profile and goal ranges; 0005 food categories; 0006 poultry merged into meat; 0007 my_foods; 0008 habits; 0009 meal photos; 0010 day_goals; 0011 garmin; 0012 sessions)
 public/              Static front end (no build step)
 test/                vitest unit + local D1 integration tests
 ```
@@ -62,8 +62,8 @@ npm test                            # migrates the local DB, then runs vitest (n
 
 | Where | What | Deployed? |
 |---|---|---|
-| `wrangler.jsonc` `"vars"` | Non-sensitive config: `TIMEZONE`, `GOOGLE_CLIENT_ID`, `ALLOWED_EMAILS`, `CLAUDE_MODEL` | Yes, on every `npm run deploy` (committed, visible in the dashboard) |
-| `.env.prod` (gitignored) | Secrets: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `GARMIN_KEY_SECRET`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID`, `DISCORD_USER_MAP` | Yes, by `npm run deploy:all` or `npm run secrets:push` (stored encrypted; kept across deploys) |
+| `wrangler.jsonc` `"vars"` | Non-sensitive config: `TIMEZONE`, `GOOGLE_CLIENT_ID`, `CLAUDE_MODEL`, `PUBLIC_URL` | Yes, on every `npm run deploy` (committed, visible in the dashboard) |
+| `.env.prod` (gitignored) | Secrets and private config: `ANTHROPIC_API_KEY`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `GARMIN_KEY_SECRET`, `ALLOWED_EMAILS`, `DISCORD_PUBLIC_KEY`, `DISCORD_APPLICATION_ID`, `DISCORD_USER_MAP` | Yes, by `npm run deploy:all` or `npm run secrets:push` (stored encrypted; kept across deploys) |
 | `.env` (gitignored) | Local overrides: `DEV_USER_EMAIL`, `MOCK_ESTIMATE`, empty `GOOGLE_CLIENT_ID`, optional `ANTHROPIC_API_KEY` | No. Read only by `wrangler dev`, and only when no `.dev.vars` file exists |
 
 - Deploys overwrite `"vars"`, so dashboard edits to them are lost. Change them in `wrangler.jsonc`.
@@ -73,8 +73,8 @@ npm test                            # migrates the local DB, then runs vitest (n
 
 1. `npx wrangler login`
 2. Create the D1 database and the OAuth KV namespace with Terraform (`../infra/README.md`), then paste `d1_database_id` and `oauth_kv_id` into `wrangler.jsonc`.
-3. In `wrangler.jsonc` set `GOOGLE_CLIENT_ID` and `ALLOWED_EMAILS`.
-4. `cp .env.prod.example .env.prod` and fill it in.
+3. In `wrangler.jsonc` set `GOOGLE_CLIENT_ID`.
+4. `cp .env.prod.example .env.prod` and fill it in, including `ALLOWED_EMAILS` (kept out of git).
 5. `npm run deploy:all`. The URL is `https://fooood.oog.fukada.us` (the `routes` custom domain in `wrangler.jsonc`; the workers.dev URL is turned off).
 
 `deploy:all` is the whole deployment, and is what to run for every later release too:
@@ -86,7 +86,12 @@ npm test                            # migrates the local DB, then runs vitest (n
 
 ## Google sign-in
 
-The Worker does "Sign in with Google" itself (OpenID Connect with PKCE), then keeps you signed in with its own signed cookie for 30 days. Only emails in `ALLOWED_EMAILS` get in; an empty list lets nobody in. The list is checked on every request, so removing an email takes effect immediately.
+The Worker does "Sign in with Google" itself (OpenID Connect with PKCE), then keeps you signed in with its own session. Only emails in `ALLOWED_EMAILS` (a secret in `.env.prod`) get in; an empty list lets nobody in. The list is checked on every request, so removing an email takes effect immediately.
+
+- Sessions: a random token in the `__Host-session` cookie, its SHA-256 in the D1 `sessions` table. 30 days, extended while in use (at most one write a day). Sign out deletes the row, so a copied cookie stops working too; the daily cron deletes expired rows. To sign everyone out: `DELETE FROM sessions`.
+- `SESSION_SECRET` only signs the 10-minute `__Host-login` cookie (state, nonce, PKCE verifier) between `/auth/login` and `/auth/callback`.
+- Writes (`POST`, `PUT`, `PATCH`, `DELETE`) to `/api/*` and the consent form must carry this origin's `Origin` header, because `SameSite=Lax` lets any `*.fukada.us` page send the cookie. Requests with no `Origin` or `Sec-Fetch-Site` (scripts) aren't browser pages and pass.
+- Headers: static files get a Content-Security-Policy and friends from `public/_headers`; Worker responses get them in `securityHeaders` (`src/index.ts`). Unexpected errors answer `{"error":"Server error"}`; details go to the logs.
 
 Google Cloud Console → APIs & Services:
 

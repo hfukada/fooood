@@ -26,13 +26,11 @@
     "PUBLIC_URL": "https://fooood.oog.fukada.us",
     // Google OAuth client id for "Sign in with Google" (Google Cloud Console > Credentials).
     "GOOGLE_CLIENT_ID": "414004564276-6df3n9ahqq3c1a44gfii51np7h45edjr.apps.googleusercontent.com",
-    // Comma-separated Google emails allowed to sign in. Empty lets nobody in.
-    "ALLOWED_EMAILS": "bl00asparagus@gmail.com,shikiyokasei@gmail.com,hiroshi@fukada.us",
     "CLAUDE_MODEL": "claude-opus-5-6",
     // IANA zone for the Discord bot's "today" and meal times.
     "TIMEZONE": "Asia/Tokyo"
   }
   // Everything here is deployed and committed: no secrets or personal ids. Local overrides go in .env.
-  // Secrets (including DISCORD_USER_MAP) live in .env.prod (see .env.prod.example) and go up with: npm run deploy:all
+  // Secrets (including ALLOWED_EMAILS and DISCORD_USER_MAP) live in .env.prod (see .env.prod.example) and go up with: npm run deploy:all
   // DISCORD_BOT_TOKEN is only needed locally, by scripts/register-commands.ts.
 }

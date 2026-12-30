@@ -315,24 +315,56 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // ---------- Day summary ----------
+/**
+ * Foods adding the most of a nutrient across the meals, largest first: [{ name, value }]. The same food eaten twice counts once.
+ * A meal whose items have no value for the nutrient (or that has no items) counts as one entry with its own total.
+ */
+function contributors(meals, key) {
+  const by = new Map();
+  const add = (id, name, value) => {
+    if (!(value > 0)) return;
+    const c = by.get(id);
+    if (c) c.value += value; else by.set(id, { name, value });
+  };
+  for (const m of meals) {
+    const items = (m.items ?? []).filter((i) => i[key] != null);
+    if (!items.length) add(`meal:${m.id}`, m.title || "Meal", Number(m[key]));
+    for (const i of items) {
+      const name = String(i.name || i.food || "Unknown").trim();
+      add(`food:${i.food || name.toLowerCase()}`, name, Number(i[key]));
+    }
+  }
+  return [...by.values()].sort((a, b) => b.value - a.value);
+}
+const TIP_COUNT = 5;
+function contributorsTip(meals, m, total) {
+  const top = contributors(meals, m.key).slice(0, TIP_COUNT);
+  if (!top.length || !(total > 0)) return "";
+  // Whatever the top foods don't cover, including hand edits to a meal's totals.
+  const other = total - top.reduce((a, c) => a + c.value, 0);
+  const amount = (v) => (v < 0.5 ? "<1" : r(v).toLocaleString());
+  const row = (name, v, cls = "") => `<div${cls}><span>${escapeHtml(name)}</span><span>${amount(v)} ${m.unit}</span><span class="muted">${r((v / total) * 100)}%</span></div>`;
+  return `<div class="tip" role="tooltip">${top.map((c) => row(c.name, c.value)).join("")}${other >= 0.5 ? row("Everything else", other, ' class="muted"') : ""}</div>`;
+}
 function summaryCard(meals, open, day) {
   const t = Object.fromEntries(METRICS.map(({ key }) => [key, meals.reduce((a, m) => a + (m[key] || 0), 0)]));
   // Meals logged before calcium/vitamin K were tracked have no value until backfilled.
   const missingMicros = meals.filter((m) => m.calcium_mg == null).length;
   const bar = (m) => {
-    const val = t[m.key], g = rangeOf(m.key, day);
+    const val = t[m.key], g = rangeOf(m.key, day), tip = contributorsTip(meals, m, val);
+    const row = tip ? `<div class="bar has-tip" tabindex="0">` : `<div class="bar">`;
     if (!hasRange(g)) {
-      return `<div class="bar"><span>${m.short ?? m.label}</span><div class="track"></div><span>${r(val)} ${m.unit}</span></div>`;
+      return `${row}<span>${m.short ?? m.label}</span><div class="track"></div><span>${r(val)} ${m.unit}</span>${tip}</div>`;
     }
     // Axis: a bit past the high end (or the low end when there is no high), or the value if it is beyond that.
     const scale = Math.max(g.max ?? g.min * 1.25, val) || 1;
     const pct = (x) => `${Math.min(100, (x / scale) * 100)}%`;
     const bandFrom = g.min ?? 0, bandTo = g.max ?? scale;
-    return `<div class="bar"><span>${m.short ?? m.label}</span><div class="track">
+    return `${row}<span>${m.short ?? m.label}</span><div class="track">
         <div class="band" style="left:${pct(bandFrom)};width:calc(${pct(bandTo)} - ${pct(bandFrom)})"></div>
         ${g.min != null ? `<div class="tick" style="left:${pct(g.min)}"></div>` : ""}${g.max != null ? `<div class="tick" style="left:${pct(g.max)}"></div>` : ""}
         <div class="fill ${m.color.slice(2)}${g.max != null && val > g.max ? " over" : ""}" style="width:${pct(val)}"></div></div>
-      <span>${r(val)} / ${rangeText(g)} ${m.unit}</span></div>`;
+      <span>${r(val)} / ${rangeText(g)} ${m.unit}</span>${tip}</div>`;
   };
   const kg = rangeOf("calories", day);
   const kcalNote = !hasRange(kg) ? "" : kg.min != null && t.calories < kg.min ? `${r(kg.min - t.calories)} to range` : kg.max != null && t.calories > kg.max ? `${r(t.calories - kg.max)} over` : "in range";
@@ -1033,6 +1065,7 @@ const saveX = () => { localStorage.setItem("explore", JSON.stringify(xs)); pushN
 function xBounds() {
   const today = startOfDay(new Date()), end = addDays(today, 1), y = today.getFullYear(), mo = today.getMonth();
   switch (xs.range) {
+    case "today": return [today, end];
     case "7d": return [addDays(end, -7), end];
     case "90d": return [addDays(end, -90), end];
     case "month": return [new Date(y, mo, 1), end];

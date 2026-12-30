@@ -20,7 +20,7 @@ export interface Env {
   SESSION_SECRET?: string;
   /** Encrypts stored Garmin API keys (src/garmin.ts). Any long random string; changing it means relinking Garmin. */
   GARMIN_KEY_SECRET?: string;
-  /** Comma-separated Google emails allowed in. Empty lets nobody in. */
+  /** Comma-separated Google emails allowed in. Empty lets nobody in. A secret (.env.prod), so the list stays out of git. */
   ALLOWED_EMAILS?: string;
   DEV_USER_EMAIL?: string;
   /** Local testing: "1" returns a canned estimate instead of calling Claude. */

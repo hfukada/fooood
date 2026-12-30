@@ -3,7 +3,7 @@
 // /oauth/authorize is ours: the user signs in with Google (src/auth.ts) and approves the client on a consent page.
 import { AuthorizationError, CimdFetchError, type ConsentDescription, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { Hono } from "hono";
-import { authenticate, getOrCreateUser } from "./auth";
+import { authenticate, crossOrigin, getOrCreateUser } from "./auth";
 import type { Env } from "./env";
 import { type McpProps, mcpHandler } from "./mcp";
 
@@ -90,6 +90,8 @@ oauthRoutes.get("/authorize", async (c) => {
 
 oauthRoutes.post("/authorize", async (c) => {
   try {
+    // Only the consent form on this origin may approve; a page on another subdomain must not post it for you.
+    if (crossOrigin(c.req.raw)) return html("<p>This request didn't come from the consent page. Start connecting again from the app.</p>", 403);
     const oauth = c.env.OAUTH_PROVIDER;
     const auth = await authenticate(c);
     if ("status" in auth) return html("<p>You were signed out. Start connecting again from the app.</p>", auth.status);
