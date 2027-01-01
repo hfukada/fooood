@@ -89,6 +89,16 @@ describe("garmin link", () => {
     expect(calls.filter((u) => u.includes("calendarDate"))).toHaveLength(2);
   }, 30000);
 
+  it("retries a 504 instead of failing the sync", async () => {
+    let failed = 0;
+    const flaky = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("calendarDate") && failed++ === 0) return new Response("gateway timeout", { status: 504 });
+      return fakeFetch(input, init);
+    }) as typeof fetch;
+    expect(await syncUser(env, userId, "UTC", flaky)).toBe(2);
+    expect(failed).toBeGreaterThan(1);
+  }, 30000);
+
   it("calculates ranges from the measured burn", async () => {
     const res = await app.request("https://app.test/api/goals/suggest", {
       method: "POST", headers: { "content-type": "application/json" },

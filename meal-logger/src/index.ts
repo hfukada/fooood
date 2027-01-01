@@ -2,7 +2,7 @@ import { type Context, Hono } from "hono";
 import { type Env, tz, type User } from "./env";
 import { authenticate, authRoutes, crossOrigin, getOrCreateUser, purgeExpiredSessions } from "./auth";
 import { estimateMyFood, isImageType, MAX_IMAGE_BYTES, MAX_PHOTOS, type Photo } from "./estimate";
-import { deleteMeal, editItem, listMeals, type MealRow, parseItemEdit, recentMealsAt, toApi, toBase64 } from "./meals";
+import { deleteMeal, editItem, getMeal, listMeals, type MealRow, parseItemEdit, recentMealsAt, toApi, toBase64 } from "./meals";
 import { copyMeal, logMeal, patchMeal, reviseMeal, saveSettings } from "./actions";
 import { handleDiscord } from "./discord/handler";
 import { type Goals, InputError, parseGoals, parseProfile, type Profile, suggestGoals } from "./goals";
@@ -13,6 +13,7 @@ import { clearDayGoals, listDayGoals, setDayGoals } from "./daygoals";
 import { connectGarmin, disconnectGarmin, garminStatus, syncAll, syncUser } from "./garmin";
 import { getPhoto, PHOTO_DAYS, photoIds, purgeOldPhotos } from "./photos";
 import { oauthProvider, oauthRoutes } from "./oauth";
+import { logOnce, purgeOldSubmissions, validKey } from "./submissions";
 
 type Ctx = { Bindings: Env; Variables: { user: User } };
 const app = new Hono<Ctx>();
@@ -162,10 +163,23 @@ app.post("/api/meals", async (c) => {
   const form = await c.req.formData();
   const note = (form.get("note") as string | null)?.trim() || null;
   const eatenAt = (form.get("eaten_at") as string | null) || new Date().toISOString();
+  // client_key: the browser's id for this submission; a retry with the same key returns the meal instead of logging it again.
+  const key = form.get("client_key");
   try {
     const images = await formPhotos(form);
-    const { row, notes } = await logMeal(c.env, user.id, { images, note, eatenAt, source: "web" });
-    return c.json({ ...(await mealApi(c.env, user.id, row)), notes }, 201);
+    const run = () => logMeal(c.env, user.id, { images, note, eatenAt, source: "web" });
+    if (!validKey(key)) {
+      const { row, notes } = await run();
+      return c.json({ ...(await mealApi(c.env, user.id, row)), notes }, 201);
+    }
+    let notes: string | undefined;
+    const work = logOnce(c.env, user.id, key, async () => { const r = await run(); notes = r.notes; return r.row.id; });
+    // Keep estimating if the connection drops, so the retry finds the meal.
+    try { c.executionCtx.waitUntil(work.catch(() => {})); } catch { /* no execution context in tests */ }
+    const { mealId, created } = await work;
+    const row = await getMeal(c.env, user.id, mealId);
+    if (!row) return c.json({ error: "That meal was deleted" }, 404);
+    return c.json({ ...(await mealApi(c.env, user.id, row)), notes }, created ? 201 : 200);
   } catch (e) {
     if (e instanceof InputError) return c.json({ error: e.message }, 400);
     throw e;
@@ -368,9 +382,10 @@ export default {
   fetch: async (req: Request, env: Env, ctx: ExecutionContext) => securityHeaders(await oauthProvider(env, app).fetch(req, env, ctx)),
   // wrangler.jsonc triggers. Daily: drop meal photos older than PHOTO_DAYS and expired sessions. Every run: pull Garmin days that aren't final yet.
   scheduled: async (event: ScheduledController, env: Env) => {
-    if (event.cron === "0 19 * * *") {
+    if (event.cron === "23 19 * * *") {
       console.log(`purged ${await purgeOldPhotos(env)} old meal photos`);
       console.log(`purged ${await purgeExpiredSessions(env)} expired sessions`);
+      console.log(`purged ${await purgeOldSubmissions(env)} old meal submissions`);
     }
     const g = await syncAll(env, tz(env));
     console.log(`garmin: synced ${g.synced}, failed ${g.failed}`);

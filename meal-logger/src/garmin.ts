@@ -22,6 +22,8 @@ const MAX_REQUESTS = 20;
 const FINAL_AFTER_DAYS = 2;
 /** Pause between requests; Garmin publishes no limit, so stay gentle. */
 const PACE_MS = 250;
+/** Waits before retrying a 5xx or network failure. Garmin's gateway answers 504 at busy times (the top of the hour). */
+const RETRY_MS = [1000, 4000];
 
 export class GarminError extends Error {}
 
@@ -62,11 +64,24 @@ export async function decryptKey(env: Env, userId: string, stored: string): Prom
 // ---------- Garmin requests ----------
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** fetch, retried after RETRY_MS on a network error or 5xx. Returns the last response (or rethrows) once out of retries. */
+async function fetchRetry(f: typeof fetch, url: string, init: RequestInit): Promise<Response> {
+  for (let i = 0; ; i++) {
+    try {
+      const res = await f(url, init);
+      if (res.status < 500 || i >= RETRY_MS.length) return res;
+    } catch (e) {
+      if (i >= RETRY_MS.length) throw e;
+    }
+    await sleep(RETRY_MS[i]);
+  }
+}
+
 /** Exchanges the API key for a short-lived bearer token. Error messages name the status, never the key. */
 export async function garminToken(apiKey: string, f: typeof fetch = fetch): Promise<string> {
   let res: Response;
   try {
-    res = await f(BASE_URL + TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: `ApiKey ${apiKey}`, "User-Agent": USER_AGENT } });
+    res = await fetchRetry(f, BASE_URL + TOKEN_PATH, { method: "POST", headers: { Accept: "*/*", Authorization: `ApiKey ${apiKey}`, "User-Agent": USER_AGENT } });
   } catch {
     throw new GarminError("Couldn't reach Garmin");
   }
@@ -82,7 +97,7 @@ const num = (v: unknown) => (typeof v === "number" && isFinite(v) ? v : null);
 export async function fetchDay(token: string, date: string, f: typeof fetch = fetch): Promise<GarminDay> {
   let res: Response;
   try {
-    res = await f(`${BASE_URL}${DAILY_PATH}?calendarDate=${date}`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT } });
+    res = await fetchRetry(f, `${BASE_URL}${DAILY_PATH}?calendarDate=${date}`, { headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT } });
   } catch {
     throw new GarminError("Couldn't reach Garmin");
   }

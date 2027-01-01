@@ -577,6 +577,9 @@ const logTray = photoTray($("photoInput"), $("logThumbs"), (n, msg) => {
   setLog(msg ?? "", !!msg);
 });
 
+// One id per meal being logged, kept until it's logged or the form is cleared, so tapping Log meal again after a dropped
+// connection returns the meal the server already logged instead of logging it twice.
+let logKey = crypto.randomUUID();
 $("logForm").onsubmit = async (e) => {
   e.preventDefault();
   const note = $("noteInput").value.trim();
@@ -584,12 +587,16 @@ $("logForm").onsubmit = async (e) => {
   const fd = new FormData();
   logTray.appendTo(fd);
   if (note) fd.append("note", note);
+  fd.append("client_key", logKey);
   const when = customWhen();
   if (when) fd.append("eaten_at", when.toISOString());
   $("logBtn").disabled = true; setLog("Estimating with Claude… this takes a few seconds.");
   try {
     showLogged(await api("/api/meals", { method: "POST", body: fd }));
-  } catch (err) { setLog(err.message, true); }
+  } catch (err) {
+    // fetch throws TypeError when the connection drops; the server keeps going, and a retry with logKey won't double-log.
+    setLog(err instanceof TypeError ? "Connection dropped. The meal may still be saving: tap Log meal again, it won't be logged twice." : err.message, true);
+  }
   finally { $("logBtn").disabled = false; }
 };
 /** After a meal is logged or copied: close the dialog and show the new card in the feed. */
@@ -651,6 +658,7 @@ function setLog(msg, err = false) { $("logStatus").textContent = msg; $("logStat
 $("addMeal").onclick = () => { setLog(""); $("eatenDate").value = ymd(new Date()); loadRecent(); openDialog($("logDialog")); };
 $("logCancel").onclick = () => $("logDialog").close();
 function resetForm() {
+  logKey = crypto.randomUUID();
   logTray.clear(); $("noteInput").value = ""; $("eatenTime").value = "";
 }
 
