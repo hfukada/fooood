@@ -21,7 +21,7 @@ const ItemBase = z.object({
   name: z.string().describe("Display name, as specific as useful, e.g. 'Häagen-Dazs vanilla ice cream'"),
   food: z.string().describe("Generic food name for grouping: lowercase, singular, no brand, size or cooking detail, e.g. 'ice cream', 'white rice', 'milk', 'chicken breast'"),
   category: z.string(),
-  portion: z.string().describe("Estimated amount, either grams ('150 g') or a count ('2 units', '0.5 units'); nothing else"),
+  portion: z.string().describe("Estimated amount, either grams ('150 g'), millilitres for drinks and other liquids ('350 ml') or a count ('2 units', '0.5 units'); nothing else"),
   calories: z.number(),
   protein_g: z.number(),
   carbs_g: z.number(),
@@ -117,7 +117,7 @@ export interface EstimateOptions extends ClientOptions {
 const SYSTEM = `You are a nutrition estimator for a personal meal log. Given a photo of a meal and/or a text description, identify each food item, estimate its portion from visual cues (plate size, utensils, packaging), and estimate calories, macronutrients, fiber, calcium and vitamin K for each item.
 
 Guidelines:
-- portion is grams ("150 g") for anything weighed, poured or served (rice, meat, drinks, salad), or a count ("2 units", "0.5 units") for countable things (eggs, slices, pieces, packaged items); put what one unit is in the name, e.g. "Shokupan (slice)". No cups, spoons or bowls.
+- portion is grams ("150 g") for anything weighed or served (rice, meat, salad), millilitres ("350 ml") for drinks and other liquids (milk, juice, beer, soup, broth), or a count ("2 units", "0.5 units") for countable things (eggs, slices, pieces, packaged items); put what one unit is in the name, e.g. "Shokupan (slice)". No cups, spoons or bowls.
 - Give your single best estimate for every number; never leave fields empty. Use typical restaurant or home-cooking values when unsure, and include likely hidden calories such as cooking oil, butter and sauces.
 - The meal-level totals must equal the sums over items for every nutrient.
 - For each item, food is a short generic name used to group the same food across meals (the same food always gets the same name), and category is the closest allowed category.
@@ -304,7 +304,7 @@ Items (JSON): ${JSON.stringify(meal.items.map(({ name, portion, calories, protei
 }
 
 const MyFoodEstimate = ItemBase.omit({ portion: true }).extend({
-  unit: z.string().describe("What one unit is, e.g. '1 slice (6-slice loaf)', '1 pack (110 g)', '100 g'"),
+  unit: z.string().describe("What one unit is, e.g. '1 slice (6-slice loaf)', '1 pack (110 g)', '1 bottle (500 ml)', '100 g', '100 ml'"),
   aliases: z.string().describe("Comma-separated other names the user might use for it in a note, e.g. 'toast, shokupan'; empty string if none"),
   notes: z.string().describe("One sentence on where the numbers come from (label, typical values) and any assumption"),
 });
@@ -313,8 +313,8 @@ export type MyFoodDraft = Omit<z.infer<typeof MyFoodEstimate>, "category"> & { c
 const MY_FOOD_SYSTEM = `You fill in a personal food library entry: one food the user eats often, with nutrition per unit. You get photos (the food, its package or its nutrition label) and/or the user's name or description for it.
 
 - name: a short display name the user will recognize; keep the user's name if they gave one.
-- unit: one natural unit for this food: a piece, slice, pack, bottle or serving as sold, with its weight in parentheses when known, e.g. "1 pack (110 g)". Use "100 g" only for foods that are weighed rather than counted. If the user's description says what a unit is, use that.
-- All numbers are for exactly one unit. Read a visible nutrition label and convert from its basis (per serving, per 100 g, per package) to one unit; otherwise use typical food-composition or brand values.
+- unit: one natural unit for this food: a piece, slice, pack, bottle or serving as sold, with its weight (or volume, for drinks) in parentheses when known, e.g. "1 pack (110 g)" or "1 bottle (500 ml)". Use "100 g" (or "100 ml" for liquids) only for foods that are measured rather than counted. If the user's description says what a unit is, use that.
+- All numbers are for exactly one unit. Read a visible nutrition label and convert from its basis (per serving, per 100 g or 100 ml, per package) to one unit; otherwise use typical food-composition or brand values.
 - food: a short generic name for grouping (lowercase, singular, no brand), and category: the closest allowed category.
 - For calcium and vitamin K, use the label when it lists them, else typical values (dairy, fortified foods, small-boned fish, leafy greens, natto).
 - When the user's habits are listed, use the ones about this food (for example how much they usually have at once) to choose the unit. A nutrition label's numbers beat a habit.

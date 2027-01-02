@@ -1496,21 +1496,26 @@ $("mfDelete").onclick = async () => {
 };
 
 // ---------- Item editor: hand edits of one item in a meal ----------
-// An item is a number of portions of a portion size (grams or units): "2 × 150 g", "0.5 × 1 unit". The portion shown in the meal is made from them.
+// An item is a number of portions of a portion size (grams, millilitres or units): "2 × 150 g", "200 ml", "0.5 × 1 unit". The portion shown in the meal is made from them.
 // Changing the number of portions scales every number from the last value it had (estimated or typed); the portion size and unit only describe a portion.
 // Typing a number sets that number; it also unlinks a My foods item, since the numbers no longer come from the library.
 const itemEd = { meal: null, index: -1, item: null, base: {}, unit: "units", count: 1, typed: false, resized: false, orig: null };
 const MEASURE = /^(g|grams?|kg|mg|ml|l|liters?|litres?|oz|ounces?|lbs?|pounds?|cups?|tbsp|tsp|tablespoons?|teaspoons?)\b/i;
 const parsePortion = (p) => { const m = String(p ?? "").match(/^\s*(\d+(?:\.\d+)?)\s*(.*)$/); return m ? { n: Number(m[1]), rest: m[2].trim() } : null; };
-/** Grams in a portion such as "150 g" or "0.2 kg"; null for anything else. */
-const gramsIn = (p) => {
+/** Measured units the editor offers, with the words that mean them and their factor to the base unit. */
+const MEASURES = { g: [[/^(g|grams?)$/i, 1], [/^kg$/i, 1000]], ml: [[/^(ml|millilit(?:er|re)s?)$/i, 1], [/^(l|lit(?:er|re)s?)$/i, 1000]] };
+const isMeasured = (unit) => Object.hasOwn(MEASURES, unit);
+/** Amount and unit ("g" or "ml") of a portion such as "150 g", "0.2 kg", "200 ml" or "1.5 l"; null for anything else. */
+const measureIn = (p) => {
   const pp = parsePortion(p);
-  if (pp && /^(g|grams?)$/i.test(pp.rest)) return pp.n;
-  if (pp && /^kg$/i.test(pp.rest)) return pp.n * 1000;
+  if (!pp) return null;
+  for (const [unit, words] of Object.entries(MEASURES)) for (const [re, k] of words) if (re.test(pp.rest)) return { size: pp.n * k, unit };
   return null;
 };
+/** The amount of a portion in `unit` ("g" or "ml"); null when it's in another unit. */
+const amountIn = (p, unit) => { const m = measureIn(p); return m && m.unit === unit ? m.size : null; };
 const r2 = (n) => Math.round(n * 100) / 100;
-const sizeText = (size, unit) => (unit === "g" ? `${size} g` : `${size} unit${size === 1 ? "" : "s"}`);
+const sizeText = (size, unit) => (isMeasured(unit) ? `${size} ${unit}` : `${size} unit${size === 1 ? "" : "s"}`);
 const portionText = (count, size, unit) => (count === 1 ? "" : `${count} × `) + sizeText(size, unit);
 const COUNT_STEP = 0.25;
 const setItemStatus = (msg, err = false) => { $("itemStatus").textContent = msg; $("itemStatus").classList.toggle("error", err); };
@@ -1522,33 +1527,33 @@ const itemTotal = () => itemSize() * itemCount();
 function startPortion(i) {
   const lib = i.my_food_id && myFoods.foods?.find((f) => f.id === i.my_food_id);
   if (lib) {
-    const g = gramsIn(lib.unit);
-    return g ? { size: g, unit: "g", count: i.my_food_units } : { size: 1, unit: "units", count: i.my_food_units };
+    const m = measureIn(lib.unit);
+    return m ? { ...m, count: i.my_food_units } : { size: 1, unit: "units", count: i.my_food_units };
   }
   const m = String(i.portion ?? "").match(/^\s*(\d+(?:\.\d+)?)\s*[×x]\s*(.*)$/);
   const count = m ? Number(m[1]) : 1, rest = m ? m[2] : i.portion;
-  const g = gramsIn(rest);
-  if (g) return { size: r2(g), unit: "g", count };
+  const measured = measureIn(rest);
+  if (measured) return { size: r2(measured.size), unit: measured.unit, count };
   const pp = parsePortion(rest);
   if (pp && /^units?$/i.test(pp.rest)) return { size: pp.n, unit: "units", count };
   return { size: 1, unit: "units", count: r2(count * (pp?.n ?? 1)) }; // "2 slices", "1.5 cup": portions of one
 }
 
-/** What one My foods unit is by default: one portion in grams, the library unit, or a piece of the original portion ("2 slices" -> "1 slice"). */
+/** What one My foods unit is by default: one portion in grams or ml, the library unit, or a piece of the original portion ("2 slices" -> "1 slice"). */
 function defaultMyFoodUnit() {
   const i = itemEd.item, lib = i.my_food_id && myFoods.foods?.find((f) => f.id === i.my_food_id);
-  if (itemEd.unit === "g") return itemSize() > 0 ? `${itemSize()} g` : "100 g";
-  if (lib && !gramsIn(lib.unit)) return lib.unit;
+  if (isMeasured(itemEd.unit)) return `${itemSize() > 0 ? itemSize() : 100} ${itemEd.unit}`;
+  if (lib && !measureIn(lib.unit)) return lib.unit;
   const pp = parsePortion(i.portion);
   if (pp && pp.rest && !MEASURE.test(pp.rest) && !/^(units?|[×x])/i.test(pp.rest)) return `1 ${pp.n === 1 ? pp.rest : pp.rest.replace(/^(\S+?)s\b/, "$1")}`;
   return "1 serving";
 }
 
-/** How many My foods units this item is when saved: grams / unit grams, or units. A non-gram unit for a weighed item is one portion. */
+/** How many My foods units this item is when saved: grams (ml) / unit grams (ml), or units. Another unit for a measured item is one portion. */
 function saveUnits() {
-  if (itemEd.unit !== "g") return itemTotal();
-  const g = gramsIn($("itemForm").my_food_unit.value);
-  return g ? itemTotal() / g : itemCount();
+  if (!isMeasured(itemEd.unit)) return itemTotal();
+  const a = amountIn($("itemForm").my_food_unit.value, itemEd.unit);
+  return a ? itemTotal() / a : itemCount();
 }
 
 /** How many units of its linked My foods entry the item still is, or null when the portion size changed (the link can't follow). */
@@ -1598,7 +1603,7 @@ function applyCount() {
 $("itemForm").count.oninput = applyCount;
 $("itemForm").size.oninput = () => {
   itemEd.resized = true;
-  if (itemEd.unit === "g") $("itemForm").my_food_unit.value = defaultMyFoodUnit();
+  if (isMeasured(itemEd.unit)) $("itemForm").my_food_unit.value = defaultMyFoodUnit();
   syncItemSave();
 };
 const stepCount = (dir) => {
